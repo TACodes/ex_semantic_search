@@ -35,3 +35,13 @@ config :phoenix_live_view,
 # Sort query params output of verified routes for robust url comparisons
 config :phoenix,
   sort_verified_routes_query_params: true
+
+# Jobs are run explicitly in tests (Oban.Testing)
+config :ex_semantic_search, Oban, testing: :manual
+
+# Don't touch jobs or documents at startup
+config :ex_semantic_search, :recovery, false
+
+# Original files of test documents
+config :ex_semantic_search, ExSemanticSearch.Storage,
+  root: Path.expand("../tmp/test_storage", __DIR__)

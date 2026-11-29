@@ -1,81 +1,99 @@
 defmodule ExSemanticSearch.Embed do
   @moduledoc """
-  Text embedding pipeline using BAAI/bge-small-en-v1.5.
+  Text embedding with a BGE-style model via Bumblebee.
 
-  Runs two `Nx.Serving` processes that share one loaded model: a query serving
-  (short sequences, low latency) and a document serving (longer sequences,
-  batched for ingestion throughput). Query embeddings are cached via
-  `ExSemanticSearch.Cache`.
+  Runs two `Nx.Serving` processes that share one loaded model: a query
+  serving (short inputs, low latency) and a document serving (batched for
+  ingestion throughput). Each is compiled for several input lengths so short
+  texts don't pay for the longest one.
+
+  The model's own tokenizer is kept for `count_tokens/1`, which the chunker
+  uses so that no chunk is longer than the model can read.
   """
-
-  require Logger
 
   @type embedding :: [float()]
 
   @query_serving ExSemanticSearch.QueryServing
   @document_serving ExSemanticSearch.DocumentServing
 
-  @query_sequence_length 64
-  @document_sequence_length 256
-
   @config Application.compile_env(:ex_semantic_search, __MODULE__, [])
 
   @model_repo Keyword.get(@config, :model_repo, {:hf, "BAAI/bge-small-en-v1.5"})
+  @dimensions Keyword.get(@config, :dimensions, 384)
+  @pooling Keyword.get(@config, :pooling, :cls_token_pooling)
+  @max_tokens Keyword.get(@config, :max_tokens, 512)
   @query_prefix Keyword.get(
                   @config,
                   :query_prefix,
                   "Represent this sentence for searching relevant passages: "
                 )
-  # Controls Task.async_stream concurrency for parallel embedding calls.
-  # This is distinct from the Nx.Serving batch sizes below.
-  @embed_concurrency Keyword.get(@config, :embed_concurrency, 32)
+  @query_lengths Keyword.get(@config, :query_sequence_lengths, [64, 256])
+  @document_lengths Keyword.get(@config, :document_sequence_lengths, [128, 256, 384, 512])
 
-  # Nx.Serving batch settings. The batch size is also the EXLA compile batch
-  # size, so the two can never disagree.
+  # Task.async_stream concurrency for embedding calls; distinct from the
+  # Nx.Serving batch sizes, which are also the EXLA compile batch sizes.
+  @embed_concurrency Keyword.get(@config, :embed_concurrency, 32)
   @query_batch_size Keyword.get(@config, :query_batch_size, 1)
   @query_batch_timeout Keyword.get(@config, :query_batch_timeout, 0)
   @document_batch_size Keyword.get(@config, :document_batch_size, 32)
   @document_batch_timeout Keyword.get(@config, :document_batch_timeout, 50)
 
+  @tokenizer_key {__MODULE__, :tokenizer}
+
+  @doc "Embedding vector size of the configured model."
+  @spec dimensions() :: pos_integer()
+  def dimensions, do: @dimensions
+
+  @doc "Longest input, in tokens including special tokens, the model reads."
+  @spec max_tokens() :: pos_integer()
+  def max_tokens, do: @max_tokens
+
+  @doc "Name of the configured model, for display."
+  @spec model_name() :: String.t()
+  def model_name, do: elem(@model_repo, 1)
+
   @doc """
   Returns child specs for the query and document `Nx.Serving` processes.
 
-  The model and tokenizer are loaded once (downloading and caching them in
+  The model and tokenizer are loaded once (downloaded and cached in
   `~/.cache/bumblebee` on first use) and shared by both servings.
   """
   @spec child_specs() :: [Supervisor.child_spec()]
   def child_specs do
     {:ok, model_info} = Bumblebee.load_model(@model_repo)
     {:ok, tokenizer} = Bumblebee.load_tokenizer(@model_repo)
+    store_counting_tokenizer(tokenizer)
 
     [
       serving_child_spec(@query_serving, model_info, tokenizer,
         batch_size: @query_batch_size,
         batch_timeout: @query_batch_timeout,
-        sequence_length: @query_sequence_length
+        sequence_length: @query_lengths
       ),
       serving_child_spec(@document_serving, model_info, tokenizer,
         batch_size: @document_batch_size,
         batch_timeout: @document_batch_timeout,
-        sequence_length: @document_sequence_length
+        sequence_length: @document_lengths
       )
     ]
   end
 
   @doc """
-  Runs one dummy input through each serving to trigger EXLA JIT compilation,
-  so no real request pays that latency.
+  Runs dummy inputs of each compiled length through the servings to trigger
+  EXLA JIT compilation, so no real request pays that latency.
   """
   @spec warm_up!() :: :ok
   def warm_up! do
-    run_serving(@query_serving, "warmup")
-    run_serving(@document_serving, "warmup")
+    for length <- @query_lengths, do: run_serving(@query_serving, warm_up_text(length))
+    for length <- @document_lengths, do: run_serving(@document_serving, warm_up_text(length))
     :ok
   end
 
+  defp warm_up_text(tokens), do: String.duplicate("warm ", max(tokens - 8, 1))
+
   @doc """
-  Embeds a single query text with the bge query prefix and caches the result.
-  Use this for search queries.
+  Embeds a search query (with the model's query instruction prefix). Results
+  are cached. Use this for search queries.
   """
   @spec embed_query!(String.t()) :: embedding()
   def embed_query!(text) when is_binary(text) do
@@ -83,29 +101,23 @@ defmodule ExSemanticSearch.Embed do
 
     case ExSemanticSearch.Cache.get_query_embedding(cache_key) do
       nil ->
-        Logger.debug("Query embedding cache miss for #{inspect(cache_key)}")
         embedding = run_serving(@query_serving, @query_prefix <> text)
         ExSemanticSearch.Cache.put_query_embedding(cache_key, embedding)
         embedding
 
       cached ->
-        Logger.debug("Query embedding cache hit for #{inspect(cache_key)}")
         cached
     end
   end
 
-  @doc """
-  Embeds a single document text WITHOUT the query prefix.
-  Use this for document chunks during ingestion.
-  """
+  @doc "Embeds one document chunk (no prefix)."
   @spec embed_document!(String.t()) :: embedding()
   def embed_document!(text) when is_binary(text) do
     run_serving(@document_serving, text)
   end
 
   @doc """
-  Embeds a list of document texts in batches (no prefix).
-  Use this for bulk document chunk embedding during ingestion.
+  Embeds a list of document chunks (no prefix), batched by the serving.
 
   ## Options
 
@@ -116,7 +128,6 @@ defmodule ExSemanticSearch.Embed do
   def embed_documents!(texts, opts \\ []) when is_list(texts) do
     progress_fn = Keyword.get(opts, :progress_fn)
     total = length(texts)
-    Logger.debug("Embedding #{total} document chunks")
 
     texts
     |> Task.async_stream(&embed_document!/1,
@@ -136,13 +147,49 @@ defmodule ExSemanticSearch.Embed do
     |> elem(0)
   end
 
+  @doc """
+  Counts tokens with the model's tokenizer, without special tokens and
+  without truncation. Falls back to an estimate if the model isn't loaded.
+  """
+  @spec count_tokens([String.t()]) :: [non_neg_integer()]
+  def count_tokens([]), do: []
+
+  def count_tokens(texts) when is_list(texts) do
+    case :persistent_term.get(@tokenizer_key, nil) do
+      nil ->
+        ExSemanticSearch.Chunker.estimate_tokens(texts)
+
+      tokenizer ->
+        {:ok, encodings} =
+          Tokenizers.Tokenizer.encode_batch(tokenizer, texts, add_special_tokens: false)
+
+        Enum.map(encodings, &Tokenizers.Encoding.get_length/1)
+    end
+  end
+
+  @doc """
+  The token budget for chunk text sent to `embed_documents!/2`: the model
+  maximum minus its two special tokens.
+  """
+  @spec chunk_token_limit() :: pos_integer()
+  def chunk_token_limit, do: @max_tokens - 2
+
+  defp store_counting_tokenizer(%{native_tokenizer: native}) do
+    native =
+      native
+      |> Tokenizers.Tokenizer.disable_truncation()
+      |> Tokenizers.Tokenizer.disable_padding()
+
+    :persistent_term.put(@tokenizer_key, native)
+  end
+
   defp serving_child_spec(name, model_info, tokenizer, opts) do
     batch_size = Keyword.fetch!(opts, :batch_size)
 
     serving =
       Bumblebee.Text.text_embedding(model_info, tokenizer,
         output_attribute: :hidden_state,
-        output_pool: :mean_pooling,
+        output_pool: @pooling,
         embedding_processor: :l2_norm,
         compile: [batch_size: batch_size, sequence_length: Keyword.fetch!(opts, :sequence_length)],
         defn_options: [compiler: EXLA]

@@ -1,133 +1,158 @@
 defmodule ExSemanticSearch.SearchTest do
   use ExSemanticSearch.DataCase
 
-  alias ExSemanticSearch.Search
-  alias ExSemanticSearch.Store
+  alias ExSemanticSearch.{Search, Store}
 
-  @test_data_dir Path.join([__DIR__, "..", "data"]) |> Path.expand()
+  @contract """
+  # Supply Agreement
+
+  ## Term and Termination
+
+  This Agreement starts on the Effective Date and continues for an initial term of five years.
+  It renews automatically unless either party gives notice twelve months before expiry.
+
+  ## Payment
+
+  The buyer pays each invoice within forty-five days of receipt.
+
+  ## Insurance
+
+  The supplier maintains product liability insurance with a reputable carrier.
+  """
+
+  @recipes """
+  # Recipes
+
+  Knead the dough for ten minutes, then let it rise in a warm place until doubled.
+  Bake the bread at 220 degrees until the crust is golden.
+  """
+
+  setup do
+    ExSemanticSearch.Cache.invalidate_all()
+    {:ok, contract} = Store.ingest_document("Supply Agreement", @contract, tags: ["contracts"])
+    {:ok, recipes} = Store.ingest_document("Recipes", @recipes, tags: ["home"])
+    %{contract: contract, recipes: recipes}
+  end
+
+  describe "search/2" do
+    test "finds the passage that answers a question", %{contract: contract} do
+      %{results: [top | _], reranked: true} = Search.search("How long does the contract last?")
+
+      assert top.document_id == contract.id
+      assert top.chunk_text =~ "initial term of five years"
+      assert top.heading == "Supply Agreement › Term and Termination"
+      assert top.relevance in [:strong, :possible]
+      assert is_float(top.probability)
+    end
+
+    test "labels unrelated results as weak" do
+      %{results: results} = Search.search("When does the payment for invoices fall due?")
+      recipe = Enum.find(results, &(&1.document_title == "Recipes"))
+
+      assert recipe == nil or recipe.relevance == :weak
+    end
+
+    test "orders results by reranker score" do
+      %{results: results} = Search.search("insurance requirements")
+      scores = Enum.map(results, & &1.score)
+
+      assert scores == Enum.sort(scores, :desc)
+    end
+
+    test "returns no results for an empty library" do
+      Repo.delete_all(ExSemanticSearch.Schemas.Document)
+      ExSemanticSearch.Cache.invalidate_all()
+
+      assert %{results: []} = Search.search("anything")
+    end
+
+    test "filters by document", %{recipes: recipes} do
+      %{results: results} = Search.search("contract termination", document_ids: [recipes.id])
+      assert results != []
+      assert Enum.all?(results, &(&1.document_id == recipes.id))
+    end
+
+    test "filters by tag", %{contract: contract} do
+      %{results: results} = Search.search("bread", tags: ["contracts"])
+      assert Enum.all?(results, &(&1.document_id == contract.id))
+    end
+
+    test "limits chunks per document" do
+      %{results: results} = Search.search("agreement", per_document_limit: 1)
+
+      counts = Enum.frequencies_by(results, & &1.document_id)
+      assert Enum.all?(counts, fn {_id, n} -> n == 1 end)
+    end
+
+    test "can run without the reranker" do
+      %{results: [top | _], reranked: false} = Search.search("bread baking", rerank: false)
+
+      assert top.document_title == "Recipes"
+      assert top.score == nil and top.relevance == nil
+    end
+
+    test "keyword-only search matches words even when not all of them occur" do
+      %{results: results} =
+        Search.search("invoice deadline xylophone", mode: :keyword, rerank: false)
+
+      assert Enum.any?(results, &(&1.chunk_text =~ "invoice"))
+    end
+
+    test "search syntax is taken literally" do
+      %{results: results} =
+        Search.search(~s("initial term" -bread), mode: :keyword, rerank: false)
+
+      assert [%{chunk_text: text}] = results
+      assert text =~ "initial term"
+    end
+
+    test "caches results until a document changes" do
+      first = Search.search("insurance")
+      assert Search.search("insurance").results == first.results
+
+      {:ok, _} = Store.ingest_document("Insurance policy", "Insurance covers fire and theft.")
+      refute Search.search("insurance").results == first.results
+    end
+  end
 
   describe "hybrid_search/2" do
-    test "returns results combining semantic and keyword matching" do
-      path = Path.join(@test_data_dir, "small-test.txt")
-      {:ok, text} = File.read(path)
-
-      {:ok, _doc} = Store.ingest_document("Hybrid Test", text)
-
-      results = Search.hybrid_search("artificial intelligence", limit: 5)
-      assert results != []
-      assert hd(results).rrf_score > 0
-    end
-
-    test "deduplicates results per document" do
-      path = Path.join(@test_data_dir, "small-test.txt")
-      {:ok, text} = File.read(path)
-
-      {:ok, _doc} = Store.ingest_document("Dedup Test", text)
-
-      results = Search.hybrid_search("technology", limit: 10, per_document_limit: 2)
-
-      doc_counts =
-        results
-        |> Enum.group_by(& &1.document_id)
-        |> Enum.map(fn {_id, chunks} -> length(chunks) end)
-
-      Enum.each(doc_counts, fn count ->
-        assert count <= 2
-      end)
-    end
-
-    test "returns empty list when no documents exist" do
-      results = Search.hybrid_search("anything")
-      assert results == []
-    end
-
-    test "returns results with context_chunks key when expand_context is true" do
-      path = Path.join(@test_data_dir, "small-test.txt")
-      {:ok, text} = File.read(path)
-      {:ok, _doc} = Store.ingest_document("Context Test", text)
-
-      results =
-        Search.hybrid_search("technology",
-          limit: 5,
-          per_document_limit: 3,
-          expand_context: true
-        )
+    test "returns the result list, optionally with surrounding chunks" do
+      results = Search.hybrid_search("payment of invoices", expand_context: true)
 
       assert results != []
+      assert Enum.all?(results, &is_list(&1.context_chunks))
+    end
+  end
 
-      Enum.each(results, fn r ->
-        assert Map.has_key?(r, :context_chunks)
-        assert is_list(r.context_chunks)
-      end)
+  describe "highlight/2" do
+    test "marks the query's words, including other forms of them" do
+      %{results: results} = Search.search("renew the agreement automatically")
+      top = hd(results)
+
+      segments = Search.highlight([top], "renewal")[top.id]
+      assert {:mark, "renews"} in segments
+      assert Enum.map_join(segments, &elem(&1, 1)) == top.chunk_text
     end
 
-    test "returns neighbor chunks for multi-chunk documents" do
-      # Create a document large enough to produce multiple chunks
-      paragraphs =
-        for i <- 1..20 do
-          "Paragraph #{i} discusses various aspects of technology and science. " <>
-            "Artificial intelligence and machine learning continue to advance rapidly. " <>
-            "Neural networks process information in ways that mimic the human brain. " <>
-            "Data analytics helps organizations make better decisions based on evidence."
-        end
+    test "keeps markup in document text as plain text" do
+      {:ok, doc} = Store.ingest_document("Markup", "<script>alert('x')</script> payment terms")
 
-      long_text = Enum.join(paragraphs, "\n\n")
-      {:ok, _doc} = Store.ingest_document("Multi Chunk Doc", long_text)
+      [chunk] =
+        Repo.all(from c in ExSemanticSearch.Schemas.Chunk, where: c.document_id == ^doc.id)
 
-      results =
-        Search.hybrid_search("artificial intelligence",
-          limit: 5,
-          per_document_limit: 3,
-          expand_context: true
-        )
-
-      assert results != []
-
-      # At least one result from the multi-chunk doc should have neighbors
-      multi_chunk_results =
-        Enum.filter(results, fn r ->
-          meta = r.chunk_meta || %{}
-          Map.get(meta, "total_chunks", 0) > 1
-        end)
-
-      if multi_chunk_results != [] do
-        assert Enum.any?(multi_chunk_results, fn r ->
-                 Map.has_key?(r, :context_chunks) and r.context_chunks != []
-               end)
-      end
+      segments = Search.highlight([chunk], "payment")[chunk.id]
+      assert Enum.map_join(segments, &elem(&1, 1)) == chunk.chunk_text
     end
+  end
 
-    test "ranks the semantically closest chunk first" do
-      {:ok, _} =
-        Store.ingest_document("ML", "Deep learning uses neural networks with many layers.")
+  describe "neighbors/1" do
+    test "returns the chunks before and after" do
+      text = Enum.map_join(1..80, " ", &"Sentence #{&1} describes clause #{&1} of the agreement.")
+      {:ok, doc} = Store.ingest_document("Long", text)
 
-      {:ok, _} =
-        Store.ingest_document("Baking", "Bread is baked from flour, water, yeast and salt.")
-
-      # No keyword overlap with either document, so ranking comes from embeddings
-      assert [top | _] = Search.hybrid_search("stacked artificial neurons", limit: 5)
-      assert top.document_title == "ML"
-    end
-
-    test "accepts web-search syntax and stray operators without raising" do
-      {:ok, _doc} = Store.ingest_document("Syntax", "Machine learning finds patterns in data.")
-
-      for query <- [~s("machine learning" -bread), "learning or baking", "(&|!:*' <->"] do
-        assert is_list(Search.hybrid_search(query, limit: 5))
-      end
-    end
-
-    test "caches results for repeated queries" do
-      path = Path.join(@test_data_dir, "small-test.txt")
-      {:ok, text} = File.read(path)
-      {:ok, _doc} = Store.ingest_document("Cache Test", text)
-
-      # First call populates cache
-      results1 = Search.hybrid_search("artificial intelligence", limit: 5)
-      # Second call should return cached results
-      results2 = Search.hybrid_search("artificial intelligence", limit: 5)
-
-      assert results1 == results2
+      middle = %{document_id: doc.id, chunk_index: 1}
+      assert [%{chunk_index: 0}, %{chunk_index: 2}] = Search.neighbors(middle)
+      assert [%{chunk_index: 1}] = Search.neighbors(%{middle | chunk_index: 0})
     end
   end
 end

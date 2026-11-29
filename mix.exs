@@ -30,7 +30,7 @@ defmodule ExSemanticSearch.MixProject do
 
   def cli do
     [
-      preferred_envs: [precommit: :test]
+      preferred_envs: [precommit: :test, "search.eval": :test, benchmark: :test]
     ]
   end
 
@@ -50,7 +50,7 @@ defmodule ExSemanticSearch.MixProject do
       {:phoenix_html, "~> 4.1"},
       {:phoenix_live_reload, "~> 1.7", only: :dev},
       {:phoenix_live_view, "~> 1.2"},
-      {:lazy_html, ">= 0.1.0", only: :test},
+      {:lazy_html, "~> 0.1"},
       {:phoenix_live_dashboard, "~> 0.9"},
       {:esbuild, "~> 0.10.1", runtime: Mix.env() == :dev},
       {:tailwind, "~> 0.5", runtime: Mix.env() == :dev},
@@ -72,6 +72,7 @@ defmodule ExSemanticSearch.MixProject do
       {:nx, "~> 1.0"},
       {:exla, "~> 1.0"},
       {:extractous_ex, "~> 0.2.1"},
+      {:oban, "~> 2.19"},
       {:credo, "~> 1.7", only: [:dev, :test], runtime: false}
     ]
   end

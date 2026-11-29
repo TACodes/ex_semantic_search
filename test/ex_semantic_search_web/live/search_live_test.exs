@@ -4,263 +4,136 @@ defmodule ExSemanticSearchWeb.SearchLiveTest do
   import Phoenix.LiveViewTest
 
   alias ExSemanticSearch.Store
-  alias ExSemanticSearchWeb.SearchLive
 
-  # Real search/ingest runs ML inference, which exceeds the default 100ms
-  @async_timeout 10_000
+  # Real search runs ML inference, which exceeds the default 100ms
+  @async_timeout 20_000
+  @data Path.join([__DIR__, "..", "..", "data"]) |> Path.expand()
 
-  test "renders search page", %{conn: conn} do
-    {:ok, view, _html} = live(conn, ~p"/")
-
-    assert has_element?(view, "#search-form")
-    assert has_element?(view, "#doc-form")
-    assert has_element?(view, "#documents-list")
+  setup do
+    ExSemanticSearch.Cache.invalidate_all()
+    :ok
   end
 
-  test "search form is present with input and submit button", %{conn: conn} do
+  test "renders the search form and points an empty library to the library page", %{conn: conn} do
     {:ok, view, _html} = live(conn, ~p"/")
 
-    assert has_element?(view, "#search-form input[type='text']")
-    assert has_element?(view, "#search-form button[type='submit']")
+    assert has_element?(view, "#search-form input[type='search']")
+    assert has_element?(view, "#empty-library a[href='/documents']")
   end
 
-  test "document form has title and content fields", %{conn: conn} do
-    {:ok, view, _html} = live(conn, ~p"/")
-
-    assert has_element?(view, "#doc-form input[type='text']")
-    assert has_element?(view, "#doc-form textarea")
-  end
-
-  test "file upload input is present", %{conn: conn} do
-    {:ok, view, _html} = live(conn, ~p"/")
-
-    assert has_element?(view, "#doc-form input[type='file']")
-  end
-
-  test "empty search does not trigger searching state", %{conn: conn} do
-    {:ok, view, _html} = live(conn, ~p"/")
-
-    view |> form("#search-form", search: %{query: ""}) |> render_submit()
-
-    refute has_element?(view, "p", "Computing embeddings")
-  end
-
-  test "search shows searching state, then renders results", %{conn: conn} do
+  test "submitting a query puts it in the URL and shows results", %{conn: conn} do
     {:ok, _doc} =
       Store.ingest_document("Space Doc", "The rocket launched into orbit around the moon.")
 
     {:ok, view, _html} = live(conn, ~p"/")
 
-    html = view |> form("#search-form", search: %{query: "rocket orbit"}) |> render_submit()
-    assert html =~ "Searching..."
+    view |> form("#search-form", search: %{query: "rocket orbit"}) |> render_submit()
+    assert_patch(view, ~p"/?q=rocket+orbit")
 
     html = render_async(view, @async_timeout)
-    assert html =~ "The rocket launched into orbit around the moon."
     assert html =~ "Space Doc"
-    assert html =~ "% relevant"
-    refute html =~ "Searching..."
+    assert html =~ "Strong match" or html =~ "Possible match"
+    assert html =~ ~r/1 result · [\d.]+ s/
+    assert has_element?(view, "mark", "rocket")
   end
 
-  test "search with no matches says so instead of prompting for a query", %{conn: conn} do
-    {:ok, view, _html} = live(conn, ~p"/")
+  test "a bookmarked search URL runs the search", %{conn: conn} do
+    {:ok, _doc} =
+      Store.ingest_document("Space Doc", "The rocket launched into orbit around the moon.")
 
-    view |> form("#search-form", search: %{query: "quantum gardening"}) |> render_submit()
+    {:ok, view, _html} = live(conn, ~p"/?q=moon+orbit")
 
-    html = render_async(view, @async_timeout)
-    assert html =~ "No matching passages found for &quot;quantum gardening&quot;."
-    refute html =~ "Enter a query above"
+    assert render_async(view, @async_timeout) =~ "Space Doc"
   end
 
-  test "ingest requires title and content", %{conn: conn} do
-    {:ok, view, _html} = live(conn, ~p"/")
+  test "says so when nothing matches", %{conn: conn} do
+    {:ok, view, _html} = live(conn, ~p"/?q=quantum+gardening")
 
-    view |> form("#doc-form", doc: %{title: "", content: ""}) |> render_submit()
-
-    assert render(view) =~ "Title and content are required."
+    assert render_async(view, @async_timeout) =~
+             "No matching passages found for &quot;quantum gardening&quot;."
   end
 
-  test "ingest shows ingesting state, then adds the document", %{conn: conn} do
-    {:ok, view, _html} = live(conn, ~p"/")
+  test "warns when even the best result is a weak match", %{conn: conn} do
+    {:ok, _doc} =
+      Store.ingest_document("Recipes", "Knead the dough and bake the bread until golden.")
 
-    html =
-      view
-      |> form("#doc-form", doc: %{title: "Fresh Doc", content: "Some content to ingest"})
-      |> render_submit()
-
-    assert html =~ "Ingesting..."
-
-    html = render_async(view, @async_timeout)
-    assert html =~ "Document ingested successfully."
-    assert html =~ "Fresh Doc"
-    refute html =~ "Ingesting..."
-    assert [%{title: "Fresh Doc"}] = Store.list_documents()
-  end
-
-  test "uploading a file ingests it, titled after the filename", %{conn: conn} do
-    {:ok, view, _html} = live(conn, ~p"/")
-
-    upload =
-      file_input(view, "#doc-form", :document_file, [
-        %{
-          name: "release-notes.txt",
-          content: "Version two adds hybrid search.",
-          type: "text/plain"
-        }
-      ])
-
-    render_upload(upload, "release-notes.txt")
-    view |> form("#doc-form", doc: %{title: "", content: ""}) |> render_submit()
-
-    html = render_async(view, @async_timeout)
-    assert html =~ "Document ingested successfully."
-    assert [%{title: "release-notes"}] = Store.list_documents()
-  end
-
-  test "an upload that fails parsing shows the reason", %{conn: conn} do
-    {:ok, view, _html} = live(conn, ~p"/")
-
-    upload =
-      file_input(view, "#doc-form", :document_file, [
-        %{name: "broken.txt", content: <<0xFF, 0xFE, 0xFD>>, type: "text/plain"}
-      ])
-
-    render_upload(upload, "broken.txt")
-    view |> form("#doc-form", doc: %{title: "Broken", content: ""}) |> render_submit()
-
-    html = render_async(view, @async_timeout)
-    assert html =~ "Failed to ingest document: File content is not valid UTF-8 text"
-    assert Store.list_documents() == []
-  end
-
-  test "a second ingest while one is running is ignored", %{conn: conn} do
-    {:ok, view, _html} = live(conn, ~p"/")
-
-    view
-    |> form("#doc-form", doc: %{title: "First", content: "First document content"})
-    |> render_submit()
-
-    render_submit(view, "ingest", %{doc: %{title: "Second", content: "Second document"}})
+    {:ok, view, _html} = live(conn, ~p"/?q=quarterly+cloud+revenue+growth")
 
     render_async(view, @async_timeout)
-    assert [%{title: "First"}] = Store.list_documents()
+    assert has_element?(view, "#no-strong-match")
   end
 
-  test "delete document removes it from the list", %{conn: conn} do
-    embedding = List.duplicate(0.0, 384)
-
-    {:ok, doc} =
-      Store.insert_document_with_chunks(%{title: "To Delete"}, [
-        %{chunk_text: "chunk", chunk_meta: %{}, embedding: embedding}
-      ])
-
-    {:ok, view, html} = live(conn, ~p"/")
-    assert html =~ "To Delete"
-
-    view |> element("#doc-#{doc.id} button", "Delete") |> render_click()
-
-    html = render(view)
-    refute html =~ "To Delete"
-    assert html =~ "Document deleted."
-  end
-
-  test "documents list shows ingested documents", %{conn: conn} do
-    embedding = List.duplicate(0.0, 384)
-
-    {:ok, _doc1} =
-      Store.insert_document_with_chunks(%{title: "Alpha Doc"}, [
-        %{chunk_text: "chunk", chunk_meta: %{}, embedding: embedding}
-      ])
-
-    {:ok, _doc2} =
-      Store.insert_document_with_chunks(%{title: "Beta Doc"}, [
-        %{chunk_text: "chunk", chunk_meta: %{}, embedding: embedding}
-      ])
-
-    {:ok, _view, html} = live(conn, ~p"/")
-    assert html =~ "Alpha Doc"
-    assert html =~ "Beta Doc"
-  end
-
-  test "query too long shows error flash", %{conn: conn} do
-    {:ok, view, _html} = live(conn, ~p"/")
-
-    long_query = String.duplicate("a", 1001)
-    view |> form("#search-form", search: %{query: long_query}) |> render_submit()
-
-    assert render(view) =~ "Query is too long"
-  end
-
-  test "title too long shows error flash", %{conn: conn} do
-    {:ok, view, _html} = live(conn, ~p"/")
-
-    long_title = String.duplicate("a", 256)
-
-    view
-    |> form("#doc-form", doc: %{title: long_title, content: "Some content"})
-    |> render_submit()
-
-    assert render(view) =~ "Title is too long"
-  end
-
-  test "delete with a malformed id shows an error instead of crashing", %{conn: conn} do
-    {:ok, view, _html} = live(conn, ~p"/")
-
-    assert render_click(view, "delete_document", %{"id" => "not-an-id"}) =~
-             "Failed to delete document."
-  end
-
-  test "delete of a missing document shows not found", %{conn: conn} do
-    {:ok, view, _html} = live(conn, ~p"/")
-
-    assert render_click(view, "delete_document", %{"id" => "999999"}) =~ "Document not found."
-  end
-
-  describe "async callbacks" do
-    # Failures can't be triggered through the real pipeline, so the
-    # callbacks are exercised directly with a bare socket.
-    setup do
-      socket = %Phoenix.LiveView.Socket{
-        assigns: %{
-          __changed__: %{},
-          flash: %{},
-          searching: true,
-          ingesting: true,
-          ingest_progress: nil,
-          last_progress_at: nil
-        }
-      }
-
-      %{socket: socket}
-    end
-
-    test "search exit clears searching state and shows the error", %{socket: socket} do
-      reason = {%RuntimeError{message: "something went wrong"}, []}
-
-      {:noreply, socket} = SearchLive.handle_async(:search, {:exit, reason}, socket)
-
-      refute socket.assigns.searching
-      assert socket.assigns.flash["error"] == "Search failed: something went wrong"
-    end
-
-    test "ingest exit clears ingesting state and shows the error", %{socket: socket} do
-      {:noreply, socket} = SearchLive.handle_async(:ingest, {:exit, :killed}, socket)
-
-      refute socket.assigns.ingesting
-      assert socket.assigns.flash["error"] == "Failed to ingest document: :killed"
-    end
-
-    test "ingest progress is recorded", %{socket: socket} do
-      {:noreply, socket} = SearchLive.handle_info({:ingest_progress, 5, 10}, socket)
-
-      assert socket.assigns.ingest_progress == {5, 10}
-    end
-  end
-
-  test "all-punctuation query shows error flash", %{conn: conn} do
-    {:ok, view, _html} = live(conn, ~p"/")
-
-    view |> form("#search-form", search: %{query: "!!??..."}) |> render_submit()
-
+  test "rejects punctuation-only queries", %{conn: conn} do
+    {:ok, view, _html} = live(conn, ~p"/?q=%3F%21")
     assert render(view) =~ "Please enter a meaningful search query."
   end
+
+  test "renders document text as text, never as HTML", %{conn: conn} do
+    {:ok, _doc} =
+      Store.ingest_document(
+        "Markup",
+        "<script>alert('pwned')</script> <b>payment</b> terms apply"
+      )
+
+    {:ok, view, _html} = live(conn, ~p"/?q=payment+terms")
+    html = render_async(view, @async_timeout)
+
+    refute html =~ "<script>alert"
+    assert html =~ "&lt;script&gt;alert"
+    assert html =~ "&lt;b&gt;"
+  end
+
+  test "shows the page and links to it for PDF results", %{conn: conn} do
+    path = Path.join([@data, "eval", "cuad-master-supply-agreement.pdf"])
+
+    {:ok, doc} =
+      Store.create_from_file(path, "contract.pdf", title: "Supply Agreement", process: :sync)
+
+    {:ok, view, _html} = live(conn, ~p"/?q=automobile+liability+insurance+limit")
+    html = render_async(view, @async_timeout)
+
+    assert html =~ ~r/pp?\. \d+/
+    assert has_element?(view, ~s(a[href^="/documents/#{doc.id}/file#page="]), "Open at page")
+  end
+
+  test "filters by document through the URL", %{conn: conn} do
+    {:ok, space} = Store.ingest_document("Space Doc", "The rocket launched into orbit.")
+    {:ok, _other} = Store.ingest_document("Rocket Recipes", "A rocket salad with lemon dressing.")
+
+    {:ok, view, _html} = live(conn, ~p"/?q=rocket&docs=#{space.id}")
+    html = render_async(view, @async_timeout)
+
+    assert html =~ "Space Doc"
+    refute has_element?(view, "#search-results", "Rocket Recipes")
+    assert has_element?(view, "button", "Clear filters")
+  end
+
+  test "shows surrounding text on request", %{conn: conn} do
+    text =
+      Enum.map_join(1..80, " ", &"Clause #{&1} sets out obligation number #{&1} of the parties.")
+
+    {:ok, _doc} = Store.ingest_document("Long Contract", text)
+
+    {:ok, view, _html} = live(conn, ~p"/?q=obligation+number+40")
+    render_async(view, @async_timeout)
+
+    view |> element("article:first-of-type button", "Show surrounding text") |> render_click()
+    assert render(view) =~ "Hide surrounding text"
+  end
+
+  test "shows ten results at a time", %{conn: conn} do
+    for i <- 1..4 do
+      text = Enum.map_join(1..60, " ", &"Report #{i} section #{&1} discusses revenue and growth.")
+      {:ok, _} = Store.ingest_document("Report #{i}", text)
+    end
+
+    {:ok, view, _html} = live(conn, ~p"/?q=revenue+growth")
+    render_async(view, @async_timeout)
+
+    assert view |> element("#search-results") |> render() |> count_articles() == 10
+    view |> element("#load-more") |> render_click()
+    assert view |> element("#search-results") |> render() |> count_articles() > 10
+  end
+
+  defp count_articles(html), do: length(Regex.scan(~r/<article /, html))
 end

@@ -44,3 +44,9 @@ npm-debug.log
 /priv/cert/
 
 .DS_Store
+
+# Database and file backups (make backup)
+/backups/
+
+# Your own evaluation questions and documents (mix search.eval --questions ...)
+/test/data/eval/local/

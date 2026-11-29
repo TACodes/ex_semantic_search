@@ -4,33 +4,50 @@ defmodule ExSemanticSearch.Schemas.DocumentTest do
   alias ExSemanticSearch.Schemas.Document
 
   describe "changeset/2" do
-    test "valid changeset with title" do
+    test "valid with a title, queued by default" do
       changeset = Document.changeset(%Document{}, %{title: "Test"})
       assert changeset.valid?
+      assert Ecto.Changeset.get_field(changeset, :status) == "queued"
     end
 
-    test "invalid without title" do
-      changeset = Document.changeset(%Document{}, %{})
-      refute changeset.valid?
-      assert %{title: ["can't be blank"]} = errors_on(changeset)
+    test "requires a non-blank title of at most 255 characters" do
+      assert %{title: ["can't be blank"]} = errors_on(Document.changeset(%Document{}, %{}))
+
+      assert %{title: [_]} =
+               errors_on(Document.changeset(%Document{}, %{title: String.duplicate("a", 256)}))
     end
 
-    test "accepts optional source and meta fields" do
+    test "rejects unknown statuses" do
+      assert %{status: ["is invalid"]} =
+               errors_on(Document.changeset(%Document{}, %{title: "T", status: "weird"}))
+    end
+
+    test "normalizes tags" do
       changeset =
-        Document.changeset(%Document{}, %{
-          title: "Test",
-          source: "https://example.com",
-          meta: %{"key" => "value"}
-        })
+        Document.changeset(%Document{}, %{title: "T", tags: [" Finance", "finance", "", "Q1 "]})
 
-      assert changeset.valid?
-      assert get_change(changeset, :source) == "https://example.com"
-      assert get_change(changeset, :meta) == %{"key" => "value"}
+      assert Ecto.Changeset.get_change(changeset, :tags) == ["finance", "q1"]
     end
 
-    test "ignores unknown fields" do
-      changeset = Document.changeset(%Document{}, %{title: "Test", unknown: "field"})
-      assert changeset.valid?
+    test "limits tag length" do
+      changeset =
+        Document.changeset(%Document{}, %{title: "T", tags: [String.duplicate("x", 41)]})
+
+      assert %{tags: [_]} = errors_on(changeset)
     end
+
+    test "enforces one document per file content" do
+      Repo.insert!(Document.changeset(%Document{}, %{title: "A", sha256: "abc"}))
+
+      assert {:error, changeset} =
+               Repo.insert(Document.changeset(%Document{}, %{title: "B", sha256: "abc"}))
+
+      assert %{sha256: ["has already been taken"]} = errors_on(changeset)
+    end
+  end
+
+  test "parse_tags/1 splits comma-separated input" do
+    assert Document.parse_tags(" Contracts, client X,,contracts ") == ["contracts", "client x"]
+    assert Document.parse_tags(nil) == []
   end
 end

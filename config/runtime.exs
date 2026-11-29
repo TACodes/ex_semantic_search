@@ -23,6 +23,15 @@ end
 config :ex_semantic_search, ExSemanticSearchWeb.Endpoint,
   http: [port: String.to_integer(System.get_env("PORT", "4000"))]
 
+# Where original document files are kept (default: ~/.local/share/ex_semantic_search/files)
+if storage_dir = System.get_env("STORAGE_DIR") do
+  config :ex_semantic_search, ExSemanticSearch.Storage, root: storage_dir
+end
+
+if System.get_env("RERANK_ENABLED") in ~w(false 0) do
+  config :ex_semantic_search, ExSemanticSearch.Rerank, enabled: false
+end
+
 if config_env() == :prod do
   database_url =
     System.get_env("DATABASE_URL") ||

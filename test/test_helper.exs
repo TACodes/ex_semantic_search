@@ -1,4 +1,10 @@
-ExUnit.start()
+# Stored originals from earlier runs; the database is rolled back per test
+File.rm_rf!(ExSemanticSearch.Storage.root())
+
+# OCR tests need Tesseract (sudo apt install tesseract-ocr)
+exclude = if ExSemanticSearch.FileParser.ocr_available?(), do: [], else: [:ocr]
+
+ExUnit.start(exclude: exclude)
 Ecto.Adapters.SQL.Sandbox.mode(ExSemanticSearch.Repo, :manual)
 
 # Force an immediate exit after tests complete, skipping atexit handlers.

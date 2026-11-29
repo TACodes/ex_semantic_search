@@ -52,6 +52,24 @@ defmodule ExSemanticSearchWeb.Telemetry do
         unit: {:native, :millisecond}
       ),
 
+      # Search pipeline stages (see ExSemanticSearch.Search)
+      summary("ex_semantic_search.search.embed.stop.duration",
+        unit: {:native, :millisecond},
+        description: "Embedding the query"
+      ),
+      summary("ex_semantic_search.search.semantic.stop.duration",
+        unit: {:native, :millisecond},
+        description: "Vector search"
+      ),
+      summary("ex_semantic_search.search.keyword.stop.duration",
+        unit: {:native, :millisecond},
+        description: "Keyword search"
+      ),
+      summary("ex_semantic_search.search.rerank.stop.duration",
+        unit: {:native, :millisecond},
+        description: "Reranking candidates"
+      ),
+
       # Database Metrics
       summary("ex_semantic_search.repo.query.total_time",
         unit: {:native, :millisecond},

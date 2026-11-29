@@ -53,8 +53,12 @@ jobs:
           key: ${{ runner.os }}-mix-${{ env.OTP_VERSION }}-${{ env.ELIXIR_VERSION }}-${{ hashFiles('mix.lock') }}
           restore-keys: ${{ runner.os }}-mix-${{ env.OTP_VERSION }}-${{ env.ELIXIR_VERSION }}-
 
-      # The embedding model (~134 MB) and EXLA's precompiled XLA archive are
-      # downloaded on first use; cache them so each run doesn't refetch.
+      # OCR for scanned PDFs (the OCR tests are skipped without it)
+      - name: Install Tesseract
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends tesseract-ocr tesseract-ocr-eng
+
+      # The embedding and reranking models and EXLA's precompiled XLA archive
+      # are downloaded on first use; cache them so each run doesn't refetch.
       - name: Cache ML model and XLA
         uses: actions/cache@v4
         with:

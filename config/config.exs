@@ -11,10 +11,13 @@ config :ex_semantic_search,
   ecto_repos: [ExSemanticSearch.Repo],
   generators: [timestamp_type: :utc_datetime, binary_id: true]
 
-# Chunker defaults
+# Chunk sizes, in embedding-model tokens. max_tokens is the hard limit for the
+# embedded text (title + heading + chunk); the model reads 512 tokens
+# including its 2 special tokens.
 config :ex_semantic_search, ExSemanticSearch.Chunker,
-  chunk_size: 1000,
-  overlap: 200
+  target_tokens: 300,
+  overlap_tokens: 45,
+  max_tokens: 510
 
 # Cache settings
 config :ex_semantic_search, ExSemanticSearch.Cache,
@@ -24,11 +27,19 @@ config :ex_semantic_search, ExSemanticSearch.Cache,
   max_entries: 10_000
 
 # Embedding model, pinned to a Hugging Face commit so embeddings are reproducible.
-# Changing the model requires `mix reembed` (and a migration if dimensions change).
+# Changing the model requires `mix search.reindex`; a different dimension also
+# needs a migration (see README).
 config :ex_semantic_search, ExSemanticSearch.Embed,
   model_repo:
     {:hf, "BAAI/bge-small-en-v1.5", revision: "5c38ec7c405ec4b44b94cc5a9bb96e735b38267a"},
+  dimensions: 384,
+  # BGE models are trained to use the [CLS] token as the sentence vector
+  pooling: :cls_token_pooling,
+  max_tokens: 512,
   query_prefix: "Represent this sentence for searching relevant passages: ",
+  # Inputs are padded to the smallest of these lengths that fits
+  query_sequence_lengths: [64, 256],
+  document_sequence_lengths: [128, 256, 384, 512],
   embed_concurrency: 32,
   # Nx.Serving batching; the batch size is also the EXLA compile batch size
   query_batch_size: 1,
@@ -36,11 +47,40 @@ config :ex_semantic_search, ExSemanticSearch.Embed,
   document_batch_size: 32,
   document_batch_timeout: 50
 
-# Search settings (Reciprocal Rank Fusion smoothing constant)
-config :ex_semantic_search, ExSemanticSearch.Search, rrf_k: 60
+# Cross-encoder that re-scores the top search candidates (read at runtime).
+# bge-reranker-base gave the best results on every document type in
+# `mix search.eval` (~4-5 s per search on a 16-core CPU). For ~1 s searches
+# with somewhat lower quality, use cross-encoder/ms-marco-MiniLM-L6-v2
+# (revision 233902d25c440f23af6f7d6e94d2946bac0bee0a).
+config :ex_semantic_search, ExSemanticSearch.Rerank,
+  enabled: true,
+  model_repo:
+    {:hf, "BAAI/bge-reranker-base", revision: "2cfc18c9415c912f9d8155881c133215df768a70"},
+  batch_size: 4
+
+# Search pipeline. Thresholds are reranker probabilities for the
+# Strong / Possible / Weak labels, calibrated with `mix search.eval`.
+config :ex_semantic_search, ExSemanticSearch.Search,
+  rrf_k: 60,
+  semantic_weight: 1.0,
+  keyword_weight: 1.0,
+  candidates: 60,
+  rerank_candidates: 20,
+  ef_search: 200,
+  strong_threshold: 0.5,
+  possible_threshold: 0.1
 
 # File parser settings
 config :ex_semantic_search, ExSemanticSearch.FileParser, max_text_length: 5_000_000
+
+# Background ingestion. One job at a time: embedding already uses every core.
+config :ex_semantic_search, Oban,
+  repo: ExSemanticSearch.Repo,
+  queues: [ingest: 1],
+  plugins: [
+    {Oban.Plugins.Pruner, max_age: 7 * 24 * 60 * 60},
+    {Oban.Plugins.Lifeline, rescue_after: :timer.minutes(60)}
+  ]
 
 config :ex_semantic_search, ExSemanticSearch.Repo, types: ExSemanticSearch.PostgrexTypes
 

@@ -1,10 +1,11 @@
 defmodule ExSemanticSearch.Application do
   @moduledoc """
-  OTP Application supervision tree for ExSemanticSearch.
+  OTP application supervision tree.
 
-  Starts the Ecto repo, Phoenix endpoint, ETS cache, PubSub,
-  and two `Nx.Serving` processes (query and document embeddings).
-  Warms up ML models at startup to avoid first-request JIT latency.
+  Start order matters: interrupted ingestion jobs are reset before Oban
+  starts, and Oban starts after the embedding and reranking servings so no
+  job runs before the models are loaded. Models are warmed up (EXLA JIT
+  compilation) at startup so no request pays that latency.
   """
 
   use Application
@@ -20,13 +21,17 @@ defmodule ExSemanticSearch.Application do
          query: Application.get_env(:ex_semantic_search, :dns_cluster_query) || :ignore},
         {Phoenix.PubSub, name: ExSemanticSearch.PubSub},
         ExSemanticSearch.Cache,
-        {Task.Supervisor, name: ExSemanticSearch.TaskSupervisor}
+        {Task.Supervisor, name: ExSemanticSearch.TaskSupervisor},
+        {ExSemanticSearch.Recovery, :reset}
       ] ++
         ExSemanticSearch.Embed.child_specs() ++
-        [ExSemanticSearchWeb.Endpoint]
+        ExSemanticSearch.Rerank.child_specs() ++
+        [
+          {Oban, Application.fetch_env!(:ex_semantic_search, Oban)},
+          {ExSemanticSearch.Recovery, :enqueue},
+          ExSemanticSearchWeb.Endpoint
+        ]
 
-    # See https://hexdocs.pm/elixir/Supervisor.html
-    # for other strategies and supported options
     opts = [strategy: :one_for_one, name: ExSemanticSearch.Supervisor]
 
     with {:ok, _pid} = result <- Supervisor.start_link(children, opts) do
@@ -35,20 +40,17 @@ defmodule ExSemanticSearch.Application do
     end
   end
 
-  # Tell Phoenix to update the endpoint configuration
-  # whenever the application is updated.
   @impl true
   def config_change(changed, _new, removed) do
     ExSemanticSearchWeb.Endpoint.config_change(changed, removed)
     :ok
   end
 
-  # Triggers EXLA JIT compilation at startup rather than on the first real
-  # user request. Blocks until complete so no request pays the JIT latency.
   defp warm_up_servings do
     Logger.info("Warming up ML models...")
     ExSemanticSearch.Embed.warm_up!()
-    Logger.info("ML models warmed up successfully")
+    ExSemanticSearch.Rerank.warm_up!()
+    Logger.info("ML models warmed up")
   rescue
     e -> Logger.warning("ML model warm-up failed: #{Exception.message(e)}")
   catch

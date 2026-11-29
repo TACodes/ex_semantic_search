@@ -16,6 +16,8 @@ defmodule ExSemanticSearchWeb.Router do
     pipe_through :browser
 
     live "/", SearchLive
+    live "/documents", LibraryLive
+    get "/documents/:id/file", DocumentFileController, :show
   end
 
   # Enable LiveDashboard in development

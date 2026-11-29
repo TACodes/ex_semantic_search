@@ -1,44 +1,39 @@
 defmodule ExSemanticSearchWeb.SearchLive do
   @moduledoc """
-  Main LiveView providing hybrid semantic + keyword search, document ingestion
-  (via text paste or file upload), and document management.
+  Search page. The query and filters live in the URL (`/?q=…&docs=1,2&tag=…`),
+  so searches can be bookmarked and the back button works.
   """
 
   use ExSemanticSearchWeb, :live_view
 
-  alias ExSemanticSearch.{FileParser, Search, Store}
+  alias ExSemanticSearch.{Search, Store}
 
   @max_query_length 1_000
-  @max_title_length 255
-  @default_search_limit 10
-  @default_per_doc_limit 3
-  @max_file_size 20_000_000
-  @progress_throttle_ms 200
+  @page_size 10
+  @max_results 30
 
   @impl true
   def mount(_params, _session, socket) do
+    if connected?(socket), do: Store.subscribe()
+
     {:ok,
      socket
-     |> assign(:search_form, to_form(%{"query" => ""}, as: :search))
-     |> assign(:results, [])
-     |> assign(:last_query, nil)
-     |> assign(:documents, Store.list_documents())
-     |> assign(:searching, false)
-     |> reset_ingest_state()
-     |> allow_upload(:document_file,
-       accept: FileParser.supported_extensions(),
-       max_entries: 1,
-       max_file_size: @max_file_size
-     )}
+     |> assign(:page_title, "Search")
+     |> assign(query: "", filters: %{docs: [], tag: nil})
+     |> assign(results: [], highlights: %{}, visible: @page_size, context: %{})
+     |> assign(searching: false, searched: nil, ms: nil, reranked: false)
+     |> assign_library()}
   end
 
   @impl true
-  def handle_event("search", %{"search" => %{"query" => query}}, socket) do
-    query = String.trim(query)
+  def handle_params(params, _uri, socket) do
+    query = params |> Map.get("q", "") |> String.trim()
+    filters = %{docs: parse_ids(params["docs"]), tag: blank_to_nil(params["tag"])}
+    socket = assign(socket, query: query, filters: filters, form: search_form(query))
 
     cond do
       query == "" ->
-        {:noreply, assign(socket, results: [], last_query: nil)}
+        {:noreply, assign(socket, results: [], searched: nil, searching: false)}
 
       String.length(query) > @max_query_length ->
         {:noreply,
@@ -48,379 +43,414 @@ defmodule ExSemanticSearchWeb.SearchLive do
         {:noreply, put_flash(socket, :error, "Please enter a meaningful search query.")}
 
       true ->
-        # Cancel any in-flight search; start_async also ignores its result if it still arrives
+        # Cancel any in-flight search; start_async also ignores a stale result
         {:noreply,
          socket
-         |> assign(searching: true, results: [], last_query: query)
+         |> assign(searching: true, results: [], context: %{}, visible: @page_size)
          |> cancel_async(:search)
-         |> start_async(:search, fn -> run_search(query) end)}
-    end
-  end
-
-  def handle_event("validate_doc", %{"doc" => doc_params}, socket) do
-    {:noreply, assign(socket, :doc_form, to_form(doc_params, as: :doc))}
-  end
-
-  def handle_event("cancel_upload", %{"ref" => ref}, socket) do
-    {:noreply, cancel_upload(socket, :document_file, ref)}
-  end
-
-  # The submit button is disabled while ingesting; guard against duplicate events anyway
-  def handle_event("ingest", _params, %{assigns: %{ingesting: true}} = socket) do
-    {:noreply, socket}
-  end
-
-  def handle_event("ingest", %{"doc" => %{"title" => title, "content" => content}}, socket) do
-    with {:ok, title} <- resolve_title(socket, String.trim(title)),
-         {:ok, source} <- take_upload_or_content(socket, title, String.trim(content)) do
-      lv = self()
-      progress_fn = fn {done, total} -> send(lv, {:ingest_progress, done, total}) end
-
-      {:noreply,
-       socket
-       |> assign(:ingesting, true)
-       |> start_async(:ingest, fn -> ingest(title, source, progress_fn) end,
-         supervisor: ExSemanticSearch.TaskSupervisor
-       )}
-    else
-      {:error, message} -> {:noreply, put_flash(socket, :error, message)}
-    end
-  end
-
-  def handle_event("delete_document", %{"id" => id}, socket) do
-    with {id, ""} <- Integer.parse(id),
-         {:ok, _} <- Store.delete_document(id) do
-      {:noreply,
-       socket
-       |> assign(:documents, Store.list_documents())
-       |> put_flash(:info, "Document deleted.")}
-    else
-      {:error, :not_found} -> {:noreply, put_flash(socket, :error, "Document not found.")}
-      _ -> {:noreply, put_flash(socket, :error, "Failed to delete document.")}
+         |> start_async(:search, fn -> run_search(query, filters) end)}
     end
   end
 
   @impl true
-  def handle_async(:search, {:ok, results}, socket) do
-    {:noreply, assign(socket, results: results, searching: false)}
+  def handle_event("search", %{"search" => params}, socket) do
+    {:noreply, push_patch(socket, to: search_path(params["query"], filters_from(params)))}
+  end
+
+  # Filters apply immediately; typing in the query box doesn't search until submit
+  def handle_event("filter", %{"search" => params}, socket) do
+    filters = filters_from(params)
+
+    if filters == socket.assigns.filters do
+      {:noreply, socket}
+    else
+      {:noreply, push_patch(socket, to: search_path(socket.assigns.query, filters))}
+    end
+  end
+
+  def handle_event("clear_filters", _params, socket) do
+    {:noreply, push_patch(socket, to: search_path(socket.assigns.query, %{docs: [], tag: nil}))}
+  end
+
+  def handle_event("more", _params, socket) do
+    {:noreply, update(socket, :visible, &min(&1 + @page_size, length(socket.assigns.results)))}
+  end
+
+  def handle_event("context", %{"id" => id}, socket) do
+    with {id, ""} <- Integer.parse(id),
+         %{} = result <- Enum.find(socket.assigns.results, &(&1.id == id)) do
+      context =
+        if Map.has_key?(socket.assigns.context, id),
+          do: Map.delete(socket.assigns.context, id),
+          else: Map.put(socket.assigns.context, id, Search.neighbors(result))
+
+      {:noreply, assign(socket, :context, context)}
+    else
+      _ -> {:noreply, socket}
+    end
+  end
+
+  @impl true
+  def handle_async(:search, {:ok, {results, highlights, ms, reranked}}, socket) do
+    {:noreply,
+     assign(socket,
+       results: results,
+       highlights: highlights,
+       ms: ms,
+       reranked: reranked,
+       searching: false,
+       searched: socket.assigns.query
+     )}
   end
 
   def handle_async(:search, {:exit, reason}, socket) do
     {:noreply,
      socket
-     |> assign(:searching, false)
+     |> assign(searching: false)
      |> put_flash(:error, "Search failed: #{format_exit(reason)}")}
   end
 
-  def handle_async(:ingest, {:ok, {:ok, _doc}}, socket) do
-    {:noreply,
-     socket
-     |> reset_ingest_state()
-     |> assign(:documents, Store.list_documents())
-     |> put_flash(:info, "Document ingested successfully.")}
-  end
-
-  def handle_async(:ingest, {:ok, {:error, %Ecto.Changeset{} = changeset}}, socket) do
-    {:noreply,
-     socket
-     |> reset_ingest_state(keep_form: true)
-     |> put_flash(:error, "Failed to ingest document: #{inspect(changeset.errors)}")}
-  end
-
-  def handle_async(:ingest, {:ok, {:error, message}}, socket) when is_binary(message) do
-    {:noreply,
-     socket
-     |> reset_ingest_state(keep_form: true)
-     |> put_flash(:error, "Failed to ingest document: #{message}")}
-  end
-
-  def handle_async(:ingest, {:exit, reason}, socket) do
-    {:noreply,
-     socket
-     |> reset_ingest_state(keep_form: true)
-     |> put_flash(:error, "Failed to ingest document: #{format_exit(reason)}")}
-  end
-
   @impl true
-  def handle_info({:ingest_progress, done, total}, socket) do
-    now = System.monotonic_time(:millisecond)
-    last = socket.assigns.last_progress_at
+  def handle_info({:ingest_progress, _id, _done, _total}, socket), do: {:noreply, socket}
 
-    # Rate-limit progress updates to avoid excessive LiveView DOM patches.
-    # Always send the first update (last == nil) and the final one (done == total).
-    if last == nil or done == total or now - last >= @progress_throttle_ms do
-      {:noreply, assign(socket, ingest_progress: {done, total}, last_progress_at: now)}
-    else
-      {:noreply, socket}
-    end
+  def handle_info({event, _}, socket) when event in [:document_changed, :document_deleted],
+    do: {:noreply, assign_library(socket)}
+
+  defp run_search(query, filters) do
+    %{results: results, ms: ms, reranked: reranked} =
+      Search.search(query,
+        limit: @max_results,
+        document_ids: filters.docs,
+        tags: List.wrap(filters.tag)
+      )
+
+    {results, Search.highlight(results, query), ms, reranked}
   end
+
+  defp assign_library(socket) do
+    documents = Store.list_documents()
+
+    assign(socket,
+      documents: Enum.filter(documents, &(&1.chunk_count > 0)),
+      library_size: length(documents),
+      pending: Enum.count(documents, &(&1.status in ~w(queued processing needs_reindex))),
+      tags: Store.list_tags()
+    )
+  end
+
+  # --- Rendering ------------------------------------------------------------------
 
   @impl true
   def render(assigns) do
     ~H"""
-    <Layouts.app flash={@flash}>
-      <div class="space-y-10">
-        <%!-- Search Section --%>
-        <section>
-          <h2 class="text-2xl font-bold mb-4">Semantic Search</h2>
-          <.form for={@search_form} id="search-form" phx-submit="search" class="flex gap-3 items-end">
+    <Layouts.app flash={@flash} active={:search}>
+      <section class="space-y-4">
+        <h1 class="text-2xl font-bold">Search your documents</h1>
+
+        <div :if={@library_size == 0} class="alert alert-info" id="empty-library">
+          <.icon name="hero-information-circle" class="size-5" />
+          <span>
+            Your library is empty.
+            <.link navigate={~p"/documents"} class="link font-semibold">Add documents</.link>
+            to start searching.
+          </span>
+        </div>
+
+        <.form
+          for={@form}
+          id="search-form"
+          phx-submit="search"
+          phx-change="filter"
+          class="space-y-3"
+        >
+          <div class="flex gap-3 items-end">
             <div class="flex-1">
               <.input
-                field={@search_form[:query]}
-                type="text"
-                placeholder="Ask a question..."
+                field={@form[:query]}
+                type="search"
+                placeholder="Ask a question or describe what you're looking for…"
                 aria-label="Search query"
+                autofocus
               />
             </div>
-            <button
-              type="submit"
-              class="btn btn-primary h-10 px-6"
-              disabled={@searching}
-            >
-              {if @searching, do: "Searching...", else: "Search"}
+            <button type="submit" class="btn btn-primary h-10 px-6" disabled={@searching}>
+              {if @searching, do: "Searching…", else: "Search"}
             </button>
-          </.form>
-
-          <div id="search-results" class="mt-6 space-y-4">
-            <p :if={@searching} class="text-base-content/60 animate-pulse">
-              Computing embeddings and searching...
-            </p>
-
-            <div
-              :for={result <- @results}
-              id={"result-#{result.id}"}
-              class="card bg-base-200 p-4 rounded-lg border border-base-300"
-            >
-              <div class="flex justify-between items-start mb-2">
-                <span class="text-xs font-medium text-base-content/60">
-                  {result.document_title}
-                </span>
-                <span class={[
-                  "badge badge-soft font-semibold",
-                  if(result.relevance >= 70, do: "badge-success", else: "badge-warning")
-                ]}>
-                  {result.relevance}% relevant
-                </span>
-              </div>
-              <p class="text-sm leading-relaxed">{result.chunk_text}</p>
-            </div>
-
-            <p :if={@results == [] and not @searching} class="text-base-content/50 text-sm">
-              {if @last_query,
-                do: "No matching passages found for \"#{@last_query}\".",
-                else: "Enter a query above to search your documents."}
-            </p>
           </div>
-        </section>
 
-        <%!-- Add Document Section --%>
-        <section>
-          <h2 class="text-2xl font-bold mb-4">Add Document</h2>
-          <.form
-            for={@doc_form}
-            id="doc-form"
-            phx-submit="ingest"
-            phx-change="validate_doc"
-            class="space-y-4"
-          >
-            <.input
-              field={@doc_form[:title]}
-              type="text"
-              label="Title"
-              placeholder="Document title (auto-filled from filename if empty)"
-              phx-debounce="300"
-            />
-
-            <%!-- File Upload --%>
-            <div class="space-y-2">
-              <label
-                for={@uploads.document_file.ref}
-                class="block text-sm font-semibold leading-6"
-              >
-                Upload File (PDF, TXT, or MD)
-              </label>
-              <div class="flex items-center gap-4">
-                <.live_file_input
-                  upload={@uploads.document_file}
-                  class="file-input file-input-bordered w-full"
-                />
-              </div>
-
-              <div
-                :for={entry <- @uploads.document_file.entries}
-                class="flex items-center gap-3 p-2 rounded-lg bg-base-200 border border-base-300"
-              >
-                <.icon name="hero-document" class="size-5 text-primary" />
-                <span class="flex-1 text-sm font-medium">{entry.client_name}</span>
-                <progress value={entry.progress} max="100" class="progress progress-primary w-24">
-                  {entry.progress}%
-                </progress>
-                <button
-                  type="button"
-                  phx-click="cancel_upload"
-                  phx-value-ref={entry.ref}
-                  class="btn btn-xs btn-ghost"
-                  aria-label="Cancel upload"
+          <div class="flex flex-wrap items-center gap-2 text-sm" id="search-filters">
+            <details class="dropdown" id="document-filter">
+              <summary class="btn btn-sm btn-outline">
+                <.icon name="hero-document-text" class="size-4" />
+                {documents_label(@filters.docs)}
+              </summary>
+              <div class="dropdown-content z-10 mt-1 w-80 max-h-80 overflow-y-auto rounded-box border border-base-300 bg-base-100 p-2 shadow">
+                <p :if={@documents == []} class="p-2 text-base-content/60">No documents yet.</p>
+                <label
+                  :for={doc <- @documents}
+                  class="flex cursor-pointer items-start gap-2 rounded p-2 hover:bg-base-200"
                 >
-                  <.icon name="hero-x-mark" class="size-4" />
-                </button>
+                  <input
+                    type="checkbox"
+                    name="search[docs][]"
+                    value={doc.id}
+                    checked={doc.id in @filters.docs}
+                    class="checkbox checkbox-sm mt-0.5"
+                  />
+                  <span class="leading-tight">{doc.title}</span>
+                </label>
               </div>
+            </details>
 
-              <p :for={err <- upload_errors(@uploads.document_file)} class="text-sm text-error">
-                {upload_error_to_string(err)}
-              </p>
-            </div>
+            <select
+              :if={@tags != []}
+              name="search[tag]"
+              class="select select-sm select-bordered w-auto"
+              aria-label="Filter by tag"
+            >
+              <option value="">All tags</option>
+              <option :for={tag <- @tags} value={tag} selected={tag == @filters.tag}>{tag}</option>
+            </select>
 
-            <div class="divider text-sm text-base-content/50">OR paste text below</div>
-
-            <.input
-              field={@doc_form[:content]}
-              type="textarea"
-              label="Content"
-              placeholder="Paste document text here..."
-              rows="6"
-              phx-debounce="300"
-            />
             <button
-              type="submit"
-              class="btn btn-primary px-6"
-              disabled={@ingesting}
+              :if={@filters.docs != [] or @filters.tag}
+              type="button"
+              phx-click="clear_filters"
+              class="btn btn-sm btn-ghost"
             >
-              {ingest_button_label(@ingesting, @ingest_progress)}
+              Clear filters
             </button>
-          </.form>
-        </section>
-
-        <%!-- Documents List Section --%>
-        <section>
-          <h2 class="text-2xl font-bold mb-4">Documents</h2>
-          <div id="documents-list" class="space-y-3">
-            <p :if={@documents == []} class="text-base-content/50 text-sm">
-              No documents ingested yet.
-            </p>
-
-            <div
-              :for={doc <- @documents}
-              id={"doc-#{doc.id}"}
-              class="flex items-center justify-between p-3 rounded-lg bg-base-200 border border-base-300"
-            >
-              <div>
-                <span class="font-medium">{doc.title}</span>
-                <span class="text-xs text-base-content/50 ml-2">
-                  {Calendar.strftime(doc.inserted_at, "%Y-%m-%d %H:%M")}
-                </span>
-              </div>
-              <button
-                phx-click="delete_document"
-                phx-value-id={doc.id}
-                data-confirm="Are you sure you want to delete this document?"
-                class="btn btn-sm btn-error btn-outline"
-              >
-                Delete
-              </button>
-            </div>
           </div>
-        </section>
-      </div>
+        </.form>
+
+        <p :if={@pending > 0} class="text-sm text-base-content/60" id="pending-notice">
+          <.icon name="hero-arrow-path" class="size-4 animate-spin" />
+          {@pending} {if @pending == 1, do: "document is", else: "documents are"} still being indexed
+          and may not appear in results yet.
+        </p>
+      </section>
+
+      <section id="search-results" class="space-y-4" aria-live="polite">
+        <p :if={@searching} class="text-base-content/60 animate-pulse">Searching…</p>
+
+        <div :if={not @searching and @searched}>
+          <p class="text-sm text-base-content/60" id="result-summary">
+            {result_summary(@results, @ms)}
+          </p>
+
+          <div
+            :if={@reranked and @results != [] and hd(@results).relevance == :weak}
+            class="alert alert-warning mt-3"
+            id="no-strong-match"
+          >
+            <.icon name="hero-exclamation-triangle" class="size-5" />
+            <span>
+              No strong match. These are the closest passages, but they may not answer your question.
+            </span>
+          </div>
+
+          <p :if={@results == []} class="mt-3 text-base-content/60">
+            No matching passages found for "{@searched}".
+          </p>
+        </div>
+
+        <.result
+          :for={{result, rank} <- @results |> Enum.take(@visible) |> Enum.with_index(1)}
+          result={result}
+          rank={rank}
+          segments={@highlights[result.id]}
+          context={@context[result.id]}
+        />
+
+        <div :if={not @searching and @visible < length(@results)} class="text-center">
+          <button phx-click="more" class="btn btn-outline" id="load-more">
+            Show more results ({length(@results) - @visible} more)
+          </button>
+        </div>
+      </section>
     </Layouts.app>
     """
   end
 
-  defp run_search(query) do
-    results =
-      Search.hybrid_search(query,
-        limit: @default_search_limit,
-        per_document_limit: @default_per_doc_limit
-      )
+  attr :result, :map, required: true
+  attr :rank, :integer, required: true
+  attr :segments, :list, default: nil
+  attr :context, :list, default: nil
 
-    # Express each score relative to the top hit so the UI can show a percentage
-    max_score =
-      case results do
-        [top | _] -> top.rrf_score
-        [] -> 1.0
-      end
+  defp result(assigns) do
+    ~H"""
+    <article id={"result-#{@result.id}"} class="card border border-base-300 bg-base-100 p-4">
+      <header class="flex flex-wrap items-baseline gap-x-3 gap-y-1 text-sm">
+        <span class="text-base-content/50">#{@rank}</span>
+        <span class="font-semibold">{@result.document_title}</span>
+        <span :if={pages(@result)} class="text-base-content/70">{pages(@result)}</span>
+        <span
+          :if={@result.heading}
+          class="min-w-0 truncate text-base-content/60"
+          title={@result.heading}
+        >
+          § {@result.heading}
+        </span>
+        <span class="ml-auto"><.relevance_badge relevance={@result.relevance} /></span>
+      </header>
 
-    Enum.map(results, fn r ->
-      Map.put(r, :relevance, Float.round(r.rrf_score / max_score * 100, 1))
+      <p class="mt-2 text-sm leading-relaxed">
+        {highlighted(@segments || [{:text, @result.chunk_text}])}
+      </p>
+
+      <div
+        :if={@context}
+        class="mt-3 space-y-2 border-l-2 border-base-300 pl-3 text-sm text-base-content/70"
+      >
+        <p :if={@context == []}>This is the only passage in the document.</p>
+        <div :for={chunk <- @context}>
+          <p class="text-xs font-semibold uppercase">
+            {if chunk.chunk_index < @result.chunk_index, do: "Before", else: "After"}
+          </p>
+          <p>{highlighted([{:text, chunk.chunk_text}])}</p>
+        </div>
+      </div>
+
+      <footer class="mt-3 flex flex-wrap gap-2">
+        <a
+          :if={@result.document_filename}
+          href={file_url(@result)}
+          target="_blank"
+          rel="noopener"
+          class="btn btn-xs btn-ghost"
+        >
+          <.icon name="hero-arrow-top-right-on-square" class="size-4" />
+          {open_label(@result)}
+        </a>
+        <button
+          type="button"
+          phx-click="context"
+          phx-value-id={@result.id}
+          class="btn btn-xs btn-ghost"
+        >
+          <.icon name="hero-bars-3-bottom-left" class="size-4" />
+          {if @context, do: "Hide surrounding text", else: "Show surrounding text"}
+        </button>
+      </footer>
+    </article>
+    """
+  end
+
+  attr :relevance, :atom, default: nil
+
+  defp relevance_badge(%{relevance: nil} = assigns), do: ~H""
+
+  defp relevance_badge(assigns) do
+    ~H"""
+    <span class={["badge badge-sm font-semibold", badge_class(@relevance)]}>
+      {relevance_label(@relevance)}
+    </span>
+    """
+  end
+
+  defp badge_class(:strong), do: "badge-success"
+  defp badge_class(:possible), do: "badge-warning"
+  defp badge_class(:weak), do: "badge-ghost"
+
+  defp relevance_label(:strong), do: "Strong match"
+  defp relevance_label(:possible), do: "Possible match"
+  defp relevance_label(:weak), do: "Weak match"
+
+  # --- Helpers --------------------------------------------------------------------
+
+  # Every piece of document text is HTML-escaped here; only our own <mark>
+  # and <br> tags are added. Line breaks become <br> so paragraph breaks
+  # survive without whitespace-sensitive CSS.
+  defp highlighted(segments) do
+    segments
+    |> Enum.map(fn
+      {:mark, text} ->
+        [
+          ~s(<mark class="rounded bg-warning/40 px-0.5 text-base-content">),
+          escape(text),
+          "</mark>"
+        ]
+
+      {:text, text} ->
+        escape(text)
     end)
+    |> Phoenix.HTML.raw()
   end
 
-  defp reset_ingest_state(socket, opts \\ []) do
-    socket =
-      if Keyword.get(opts, :keep_form, false),
-        do: socket,
-        else: assign(socket, :doc_form, to_form(%{"title" => "", "content" => ""}, as: :doc))
-
-    assign(socket, ingesting: false, ingest_progress: nil, last_progress_at: nil)
+  defp escape(text) do
+    text
+    |> Phoenix.HTML.html_escape()
+    |> Phoenix.HTML.safe_to_string()
+    |> String.replace("\n", "<br>")
   end
 
-  # Falls back to the uploaded file's name when no title is given
-  defp resolve_title(socket, "") do
-    case socket.assigns.uploads.document_file.entries do
-      [entry | _] -> resolve_title(socket, Path.rootname(entry.client_name))
-      [] -> {:ok, ""}
-    end
+  defp search_form(query), do: to_form(%{"query" => query}, as: :search)
+
+  defp filters_from(params) do
+    %{docs: parse_ids(params["docs"]), tag: blank_to_nil(params["tag"])}
   end
 
-  defp resolve_title(_socket, title) do
-    if String.length(title) > @max_title_length do
-      {:error, "Title is too long (max #{@max_title_length} characters)."}
-    else
-      {:ok, title}
-    end
+  defp search_path(query, filters) do
+    params =
+      [
+        {"q", String.trim(query || "")},
+        {"docs", Enum.join(filters.docs, ",")},
+        {"tag", filters.tag || ""}
+      ]
+      |> Enum.reject(fn {_k, v} -> v == "" end)
+
+    ~p"/?#{params}"
   end
 
-  # Uploaded files are copied out of LiveView's temp storage (which is removed
-  # once consumed) so parsing can run in the async task instead of blocking the
-  # LiveView. Plug.Upload deletes the copy if this process dies first.
-  defp take_upload_or_content(socket, title, content) do
-    uploaded =
-      consume_uploaded_entries(socket, :document_file, fn %{path: path}, entry ->
-        copy = Plug.Upload.random_file!("ex_semantic_search_upload")
-        File.cp!(path, copy)
-        {:ok, {:file, copy, FileParser.extension(entry.client_name)}}
-      end)
+  defp parse_ids(nil), do: []
+  defp parse_ids(ids) when is_list(ids), do: ids |> Enum.join(",") |> parse_ids()
 
-    case uploaded do
-      [file] ->
-        {:ok, file}
-
-      [] when title == "" or content == "" ->
-        {:error, "Title and content are required."}
-
-      [] ->
-        with :ok <- FileParser.validate_length(content), do: {:ok, {:text, content}}
-    end
+  defp parse_ids(ids) when is_binary(ids) do
+    ids
+    |> String.split(",", trim: true)
+    |> Enum.flat_map(fn id ->
+      case Integer.parse(String.trim(id)) do
+        {id, ""} -> [id]
+        _ -> []
+      end
+    end)
+    |> Enum.uniq()
+    |> Enum.sort()
   end
 
-  defp ingest(title, {:text, text}, progress_fn) do
-    Store.ingest_document(title, text, progress_fn: progress_fn)
+  defp blank_to_nil(value) when value in [nil, ""], do: nil
+  defp blank_to_nil(value), do: value
+
+  defp documents_label([]), do: "All documents"
+  defp documents_label([_]), do: "1 document"
+  defp documents_label(ids), do: "#{length(ids)} documents"
+
+  defp result_summary([], _ms), do: ""
+
+  defp result_summary(results, ms) do
+    count = length(results)
+    "#{count} #{if count == 1, do: "result", else: "results"} · #{Float.round(ms / 1000, 2)} s"
   end
 
-  defp ingest(title, {:file, path, extension}, progress_fn) do
-    with {:ok, text} <- FileParser.parse(path, extension) do
-      Store.ingest_document(title, text, progress_fn: progress_fn)
-    end
-  after
-    File.rm(path)
-  end
+  defp pages(%{page_start: nil}), do: nil
+  defp pages(%{page_start: p, page_end: p}), do: "p. #{p}"
+  defp pages(%{page_start: first, page_end: last}), do: "pp. #{first}–#{last}"
 
-  defp ingest_button_label(false, _progress), do: "Ingest Document"
+  defp file_url(%{document_id: id, page_start: page, document_content_type: "application/pdf"})
+       when is_integer(page),
+       do: ~p"/documents/#{id}/file" <> "#page=#{page}"
 
-  defp ingest_button_label(true, {done, total}),
-    do: "Ingesting... #{done}/#{total} chunks (#{trunc(done / max(total, 1) * 100)}%)"
+  defp file_url(%{document_id: id}), do: ~p"/documents/#{id}/file"
 
-  defp ingest_button_label(true, _progress), do: "Ingesting..."
+  defp open_label(%{page_start: page, document_content_type: "application/pdf"})
+       when is_integer(page),
+       do: "Open at page #{page}"
 
-  defp upload_error_to_string(:too_large),
-    do: "File is too large (max #{div(@max_file_size, 1_000_000)}MB)."
+  defp open_label(%{document_content_type: type})
+       when type in ~w(application/pdf text/plain text/markdown),
+       do: "Open document"
 
-  defp upload_error_to_string(:too_many_files), do: "Only one file can be uploaded at a time."
-
-  defp upload_error_to_string(:not_accepted),
-    do: "Invalid file type. Accepted: #{Enum.join(FileParser.supported_extensions(), ", ")}"
-
-  defp upload_error_to_string(err), do: "Upload error: #{inspect(err)}"
+  defp open_label(_result), do: "Download original"
 
   defp format_exit({%{__exception__: true} = exception, _stacktrace}),
     do: Exception.message(exception)
