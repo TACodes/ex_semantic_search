@@ -1,0 +1,23 @@
+# Local PostgreSQL 18 + pgvector for development and tests.
+# Credentials match config/dev.exs and config/test.exs (local use only).
+services:
+  db:
+    image: pgvector/pgvector:pg18
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ex_semantic_search
+      POSTGRES_PASSWORD: ex_semantic_search_dev
+      POSTGRES_DB: ex_semantic_search_dev
+    ports:
+      - "127.0.0.1:5432:5432"
+    volumes:
+      # PostgreSQL 18+ images keep data in a versioned subdirectory of this path
+      - pgdata:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ex_semantic_search -d ex_semantic_search_dev"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+volumes:
+  pgdata:
