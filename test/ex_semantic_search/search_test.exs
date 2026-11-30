@@ -98,6 +98,18 @@ defmodule ExSemanticSearch.SearchTest do
       assert Enum.any?(results, &(&1.chunk_text =~ "invoice"))
     end
 
+    test "a lower-case \"or\" in a question is a word, not search syntax" do
+      %{results: results} =
+        Search.search("Does the buyer pay invoices late or early?", mode: :keyword, rerank: false)
+
+      assert Enum.any?(results, &(&1.chunk_text =~ "pays each invoice"))
+    end
+
+    test "upper-case OR combines alternatives" do
+      %{results: results} = Search.search("xylophone OR insurance", mode: :keyword, rerank: false)
+      assert Enum.any?(results, &(&1.chunk_text =~ "liability insurance"))
+    end
+
     test "search syntax is taken literally" do
       %{results: results} =
         Search.search(~s("initial term" -bread), mode: :keyword, rerank: false)

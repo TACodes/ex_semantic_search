@@ -30,7 +30,7 @@ defmodule ExSemanticSearch.Search do
     semantic_weight: 1.0,
     keyword_weight: 1.0,
     candidates: 60,
-    rerank_candidates: 30,
+    rerank_candidates: 20,
     ef_search: 200,
     strong_threshold: 0.5,
     possible_threshold: 0.1,
@@ -243,7 +243,7 @@ defmodule ExSemanticSearch.Search do
   # Matches all query words first; if that finds fewer than the candidate
   # count, fills up with chunks matching any word, ranked by how many and how
   # often they match. Long natural-language questions rarely match every
-  # word. Queries using search syntax ("phrases", or, -exclude) are taken
+  # word. Queries using search syntax ("phrases", OR, -exclude) are taken
   # literally.
   defp keyword_search(query, filters) do
     timed(:keyword, fn ->
@@ -282,7 +282,10 @@ defmodule ExSemanticSearch.Search do
     end)
   end
 
-  defp advanced_syntax?(query), do: Regex.match?(~r/"|(^|\s)-\S|\sor\s/iu, query)
+  # Only an upper-case OR is the operator: "health or religious beliefs" in a
+  # question is ordinary text, and treating it as syntax would require every
+  # other word of the question to match
+  defp advanced_syntax?(query), do: Regex.match?(~r/"|(^|\s)-\S|\sOR\s/u, query)
 
   # 'cash' & 'flow' & '2024'  ->  'cash' | 'flow' | '2024'
   defp or_tsquery(query) do
@@ -365,6 +368,8 @@ defmodule ExSemanticSearch.Search do
     |> Enum.sort_by(& &1.score, :desc)
   end
 
+  # What the reranker reads: the section heading, then the passage. Adding
+  # the document title was tried and made legal results worse (ARCHITECTURE §12)
   defp passage(%{heading: nil, chunk_text: text}), do: text
   defp passage(%{heading: heading, chunk_text: text}), do: heading <> "\n" <> text
 
