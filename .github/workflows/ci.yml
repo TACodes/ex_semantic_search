@@ -45,7 +45,7 @@ jobs:
           otp-version: ${{ env.OTP_VERSION }}
 
       - name: Cache deps and build
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: |
             deps
@@ -60,7 +60,7 @@ jobs:
       # The embedding and reranking models and EXLA's precompiled XLA archive
       # are downloaded on first use; cache them so each run doesn't refetch.
       - name: Cache ML model and XLA
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: |
             ~/.cache/bumblebee
