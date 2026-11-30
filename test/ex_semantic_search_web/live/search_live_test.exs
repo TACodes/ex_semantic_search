@@ -7,7 +7,6 @@ defmodule ExSemanticSearchWeb.SearchLiveTest do
 
   # Real search runs ML inference, which exceeds the default 100ms
   @async_timeout 20_000
-  @data Path.join([__DIR__, "..", "..", "data"]) |> Path.expand()
 
   setup do
     ExSemanticSearch.Cache.invalidate_all()
@@ -84,7 +83,15 @@ defmodule ExSemanticSearchWeb.SearchLiveTest do
   end
 
   test "shows the page and links to it for PDF results", %{conn: conn} do
-    path = Path.join([@data, "eval", "cuad-master-supply-agreement.pdf"])
+    path =
+      ExSemanticSearch.TestPDF.write!([
+        "Supply Agreement\n\nThis agreement starts on the effective date and runs for five years.",
+        "Insurance\n\nThe supplier maintains automobile liability insurance with a limit of " <>
+          "one million dollars per accident.",
+        "Notices\n\nNotices must be in writing and sent by registered mail."
+      ])
+
+    on_exit(fn -> File.rm(path) end)
 
     {:ok, doc} =
       Store.create_from_file(path, "contract.pdf", title: "Supply Agreement", process: :sync)

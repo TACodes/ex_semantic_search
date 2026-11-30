@@ -73,19 +73,27 @@ defmodule ExSemanticSearch.StoreTest do
 
   describe "process/1" do
     test "chunks and embeds a document with page numbers" do
-      path = Path.join([@data, "eval", "cuad-master-supply-agreement.pdf"])
+      clause =
+        "The supplier delivers the goods on the agreed dates and keeps records of each delivery."
+
+      path =
+        ExSemanticSearch.TestPDF.write!(
+          for page <- 1..4, do: "Part #{page}\n\n" <> String.duplicate(clause <> " ", 20)
+        )
+
+      on_exit(fn -> File.rm(path) end)
 
       {:ok, doc} =
         Store.create_from_file(path, "contract.pdf", title: "Supply Agreement", process: :sync)
 
       assert doc.status == "ready"
-      assert doc.page_count == 12
+      assert doc.page_count == 4
       assert doc.indexed_at
 
       chunks = chunks_of(doc)
-      assert length(chunks) == doc.chunk_count
+      assert length(chunks) == doc.chunk_count and length(chunks) > 1
       assert Enum.map(chunks, & &1.chunk_index) == Enum.to_list(0..(length(chunks) - 1))
-      assert Enum.all?(chunks, &(&1.page_start in 1..12 and &1.page_end >= &1.page_start))
+      assert Enum.all?(chunks, &(&1.page_start in 1..4 and &1.page_end >= &1.page_start))
 
       assert Enum.all?(
                chunks,

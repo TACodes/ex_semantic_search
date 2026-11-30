@@ -50,3 +50,11 @@ npm-debug.log
 
 # Your own evaluation questions and documents (mix search.eval --questions ...)
 /test/data/eval/local/
+
+# Third-party test documents are not redistributed; test/data/SOURCES.md says
+# where to download them
+/test/data/*.pdf
+/test/data/*-10-k.md
+/test/data/eval/*.pdf
+/test/data/eval/*.html
+/test/data/eval/*.docx

@@ -118,7 +118,7 @@ Back up regularly: the database holds the index and the storage folder holds you
 
 `mix search.eval` ingests a set of documents, asks questions whose answers are known, and reports how often the right passage is the top result (Hit@1), in the top 5 / 10, and the MRR@10, per document type and overall, plus search latency.
 
-The bundled set (`test/data/eval/questions.json`, sources in [`test/data/SOURCES.md`](test/data/SOURCES.md)) has 60 questions over contracts and law (a supply agreement, GDPR), technical documents (NIST SP 800-63B, RFC 9700), reports (two 10-Ks, a Federal Reserve report) and research papers, plus 8 questions with no answer, used to calibrate the match labels.
+The question set (`test/data/eval/questions.json`; the documents themselves are third-party and must be downloaded first, see [`test/data/SOURCES.md`](test/data/SOURCES.md)) has 60 questions over contracts and law (a supply agreement, GDPR), technical documents (NIST SP 800-63B, RFC 9700), reports (two 10-Ks, a Federal Reserve report) and research papers, plus 8 questions with no answer, used to calibrate the match labels.
 
 Results on a 16-core CPU without GPU, default settings (Hit@k: share of questions whose right passage is in the top k; MRR@10: average of 1/rank of the first right passage):
 
@@ -166,6 +166,8 @@ Settings are in `config/config.exs` (compile time) and `config/runtime.exs` (env
 mix test        # needs the database running; OCR tests are skipped without Tesseract
 mix precommit   # compile warnings, unused deps, format, Credo, tests
 ```
+
+The public test documents (contracts, regulations, reports, papers) are third-party works and are **not in the repository**. [`test/data/SOURCES.md`](test/data/SOURCES.md) lists where to download each one and where to put it. Without them, `mix test` skips the tests tagged `:test_documents` (it builds its own small PDFs for the rest), and `mix search.eval` evaluates only the documents it finds.
 
 ## Security Note
 

@@ -34,6 +34,14 @@ defmodule Mix.Tasks.Benchmark do
     Cache.invalidate_all()
 
     data_dir = Path.join(File.cwd!(), "test/data")
+
+    for {_title, file} <- @files, not File.exists?(Path.join(data_dir, file)) do
+      Mix.raise(
+        "test/data/#{file} is missing. Third-party documents aren't in the repository; " <>
+          "test/data/SOURCES.md says where to download them."
+      )
+    end
+
     header("INGESTION")
     doc_ids = Enum.map(@files, fn {title, file} -> ingest(title, Path.join(data_dir, file)) end)
 

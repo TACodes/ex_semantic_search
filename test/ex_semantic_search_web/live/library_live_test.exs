@@ -7,8 +7,6 @@ defmodule ExSemanticSearchWeb.LibraryLiveTest do
   alias ExSemanticSearch.Store
   alias ExSemanticSearch.Workers.IngestWorker
 
-  @data Path.join([__DIR__, "..", "..", "data"]) |> Path.expand()
-
   defp upload(view, files) do
     entries =
       Enum.map(files, fn {name, content, type} ->
@@ -142,7 +140,8 @@ defmodule ExSemanticSearchWeb.LibraryLiveTest do
 
   describe "original files" do
     test "PDFs open in the browser, sandboxed", %{conn: conn} do
-      path = Path.join([@data, "eval", "cuad-master-supply-agreement.pdf"])
+      path = ExSemanticSearch.TestPDF.write!(["Supply Agreement\n\nThe term is five years."])
+      on_exit(fn -> File.rm(path) end)
       {:ok, doc} = Store.create_from_file(path, "contract.pdf", process: :none)
 
       conn = get(conn, ~p"/documents/#{doc.id}/file")

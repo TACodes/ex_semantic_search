@@ -89,6 +89,7 @@ defmodule ExSemanticSearch.EmbedTest do
   describe "chunk size" do
     # The whole point of measuring in tokens: no chunk may be longer than the
     # model reads, or its end would silently be left out of the embedding
+    @tag :test_documents
     test "no chunk of real documents exceeds the model's input limit" do
       for {file, ext} <- [{"goog-10-k.md", ".md"}, {"eval/nist-sp-800-63b.pdf", ".pdf"}] do
         {:ok, parsed} = FileParser.parse(Path.join([__DIR__, "..", "data", file]), ext)

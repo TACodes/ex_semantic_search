@@ -1,7 +1,7 @@
 defmodule ExSemanticSearch.FileParserTest do
   use ExUnit.Case, async: true
 
-  alias ExSemanticSearch.FileParser
+  alias ExSemanticSearch.{FileParser, TestPDF}
   alias ExSemanticSearch.FileParser.{Docx, Headings, Xhtml}
 
   @data Path.join([__DIR__, "..", "data"]) |> Path.expand()
@@ -11,38 +11,53 @@ defmodule ExSemanticSearch.FileParserTest do
   defp headings(parsed), do: for(%{type: :heading} = b <- parsed.blocks, do: b.text)
 
   describe "PDF" do
-    test "extracts page-numbered blocks" do
-      assert {:ok, parsed} = FileParser.parse(Path.join(@data, "meta-10-k.pdf"), ".pdf")
-
-      assert parsed.page_count == 171
-      assert Enum.all?(parsed.blocks, &(&1.page in 1..171))
-      assert String.length(text(parsed)) > 500_000
+    defp parse_pdf(pages) do
+      path = TestPDF.write!(pages)
+      on_exit(fn -> File.rm(path) end)
+      FileParser.parse(path, ".pdf")
     end
 
-    test "puts text on the page it appears on" do
+    test "puts each block on the page it appears on" do
       assert {:ok, parsed} =
-               FileParser.parse(Path.join(@eval, "cuad-master-supply-agreement.pdf"), ".pdf")
+               parse_pdf([
+                 "Supply Agreement\n\nThis agreement starts on the effective date.",
+                 "Insurance\n\nThe supplier maintains liability insurance.",
+                 "Notices\n\nNotices must be in writing."
+               ])
+
+      assert parsed.page_count == 3
 
       page_of = fn prefix ->
         Enum.find(parsed.blocks, &String.starts_with?(&1.text, prefix)).page
       end
 
-      assert page_of.("THIS MASTER SUPPLY AGREEMENT") == 1
-      assert page_of.("6 Term and Termination") == 6
+      assert page_of.("This agreement starts") == 1
+      assert page_of.("The supplier maintains") == 2
+      assert page_of.("Notices must be") == 3
     end
 
     test "removes text repeated in the margins of most pages" do
-      assert {:ok, parsed} = FileParser.parse(Path.join(@eval, "nist-sp-800-63b.pdf"), ".pdf")
+      topics = [
+        "payment terms",
+        "delivery dates",
+        "warranty claims",
+        "insurance cover",
+        "governing law"
+      ]
 
-      # The running header is on 76 of the 80 pages
-      refute Enum.any?(
-               parsed.blocks,
-               &String.starts_with?(&1.text, "NIST SP 800-63B DIGITAL IDENTITY GUIDELINES")
-             )
+      pages =
+        for {topic, n} <- Enum.with_index(topics, 1) do
+          "ACME CONFIDENTIAL\n\nThis part of the agreement sets out the #{topic} agreed by the parties.\n\n#{n}"
+        end
 
-      assert text(parsed) =~ "Memorized secrets SHALL be at least 8 characters in length"
+      assert {:ok, parsed} = parse_pdf(pages)
+
+      refute Enum.any?(parsed.blocks, &(&1.text == "ACME CONFIDENTIAL"))
+      refute Enum.any?(parsed.blocks, &(&1.text in ~w(1 2 3 4 5)))
+      assert text(parsed) =~ "sets out the insurance cover agreed by the parties"
     end
 
+    @tag :test_documents
     test "leaves out the bookmark outline that Tika appends after the last page" do
       assert {:ok, parsed} = FileParser.parse(Path.join(@eval, "nist-sp-800-63b.pdf"), ".pdf")
 
@@ -69,17 +84,17 @@ defmodule ExSemanticSearch.FileParserTest do
   end
 
   describe "Word documents" do
+    @tag :test_documents
     test "keeps headings from heading styles" do
       assert {:ok, parsed} = FileParser.parse(Path.join(@eval, "rfc9700.docx"), ".docx")
 
       assert "Abstract" in headings(parsed)
       assert text(parsed) =~ "MUST NOT be used"
+      # The converted RFC carries review comments
+      assert parsed.metadata[:comments_removed]
     end
 
     test "reads documents with review comments (dropping the comments)" do
-      assert {:ok, parsed} = FileParser.parse(Path.join(@eval, "rfc9700.docx"), ".docx")
-      assert parsed.metadata[:comments_removed]
-
       path = Path.join(System.tmp_dir!(), "comment-#{System.unique_integer([:positive])}.docx")
       File.write!(path, docx_with_comment())
       on_exit(fn -> File.rm(path) end)
@@ -105,6 +120,7 @@ defmodule ExSemanticSearch.FileParserTest do
   end
 
   describe "HTML" do
+    @tag :test_documents
     test "keeps article headings and folds paragraph numbers into their text" do
       assert {:ok, parsed} = FileParser.parse(Path.join(@eval, "gdpr-uk.html"), ".html")
 
@@ -135,8 +151,13 @@ defmodule ExSemanticSearch.FileParserTest do
 
   describe "text and Markdown" do
     test "recognises Markdown headings and paragraphs" do
-      assert {:ok, parsed} = FileParser.parse(Path.join(@data, "goog-10-k.md"), ".md")
-      assert headings(parsed) != []
+      path = Path.join(System.tmp_dir!(), "doc-#{System.unique_integer([:positive])}.md")
+      body = String.duplicate("Revenue grew in every region during the year. ", 30)
+      File.write!(path, "# Annual Report\n\n## Results\n\n#{body}\n\n## Outlook\n\n#{body}\n")
+      on_exit(fn -> File.rm(path) end)
+
+      assert {:ok, parsed} = FileParser.parse(path, ".md")
+      assert headings(parsed) == ["Annual Report", "Results", "Outlook"]
       assert String.length(text(parsed)) > 1000
     end
 
@@ -337,6 +358,7 @@ defmodule ExSemanticSearch.FileParserTest do
       assert Headings.infer(blocks) == blocks
     end
 
+    @tag :test_documents
     test "splits a contract PDF into its numbered sections" do
       assert {:ok, parsed} =
                FileParser.parse(Path.join(@eval, "cuad-master-supply-agreement.pdf"), ".pdf")

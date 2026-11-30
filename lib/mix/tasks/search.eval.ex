@@ -82,8 +82,7 @@ defmodule Mix.Tasks.Search.Eval do
     ExSemanticSearch.CLI.start_app()
 
     spec = opts |> Keyword.get(:questions, @default_questions) |> File.read!() |> Jason.decode!()
-    documents = spec["documents"]
-    questions = spec["questions"]
+    {documents, questions} = available(spec["documents"], spec["questions"])
 
     Cache.invalidate_all()
     header("INGESTION")
@@ -130,6 +129,33 @@ defmodule Mix.Tasks.Search.Eval do
       mode: mode,
       rerank: Keyword.get(opts, :rerank, true)
     ]
+  end
+
+  # Third-party documents aren't in the repository: evaluate the ones on disk
+  # and say which are missing
+  defp available(documents, questions) do
+    {present, missing} = Enum.split_with(documents, &File.exists?(&1["path"]))
+
+    if present == [] do
+      Mix.raise(
+        "None of the evaluation documents is on disk. They aren't in the repository; " <>
+          "test/data/SOURCES.md says where to download them."
+      )
+    end
+
+    if missing != [] do
+      missing_ids = MapSet.new(missing, & &1["id"])
+      skipped = Enum.count(questions, &MapSet.member?(missing_ids, &1["doc"]))
+
+      info(
+        "Skipping #{length(missing)} missing document(s) and their #{skipped} question(s): " <>
+          Enum.map_join(missing, ", ", & &1["path"]) <> " (see test/data/SOURCES.md)"
+      )
+
+      {present, Enum.reject(questions, &MapSet.member?(missing_ids, &1["doc"]))}
+    else
+      {present, questions}
+    end
   end
 
   # "key=value" pairs: integers, floats and "none"/"nil" are converted

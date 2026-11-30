@@ -5,6 +5,7 @@ defmodule ExSemanticSearch.OcrTest do
   alias ExSemanticSearch.FileParser
 
   @moduletag :ocr
+  @moduletag :test_documents
   @scanned Path.join([__DIR__, "..", "data", "eval", "scanned-contract-page.pdf"])
            |> Path.expand()
 

@@ -1,8 +1,18 @@
 # Test document sources and licenses
 
-These files are used by the test suite and by `mix eval` (search quality
-evaluation). They are third-party documents redistributed under their own
-licenses, not under this project's MIT license.
+These third-party documents are used by the test suite and by
+`mix search.eval` (search quality evaluation). They are **not included in the
+repository**: download each one from its source and save it under the path in
+the first column (relative to `test/data/`). Tests tagged `:test_documents`
+run only when all of them are present; `mix search.eval` uses the ones it
+finds. They remain under their own licenses, not this project's MIT license.
+
+Three files are conversions, made once with LibreOffice (`soffice --headless
+--convert-to pdf|docx FILE`) and poppler: the CUAD contract (plain text to
+PDF), RFC 9700 (HTML to DOCX), and the scanned page (page 1 of the contract
+PDF rendered to a 150 dpi image with `pdftoppm` and wrapped in a PDF with no
+text layer). The 10-K Markdown files are text conversions of the same
+filings; the eval and tests use the PDFs except where noted in the test.
 
 | File | Type | Source | License / status |
 |---|---|---|---|
