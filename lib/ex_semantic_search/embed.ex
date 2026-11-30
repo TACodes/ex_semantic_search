@@ -13,6 +13,8 @@ defmodule ExSemanticSearch.Embed do
 
   @type embedding :: [float()]
 
+  require Logger
+
   @query_serving ExSemanticSearch.QueryServing
   @document_serving ExSemanticSearch.DocumentServing
 
@@ -28,14 +30,19 @@ defmodule ExSemanticSearch.Embed do
                   "Represent this sentence for searching relevant passages: "
                 )
   @query_lengths Keyword.get(@config, :query_sequence_lengths, [64, 256])
-  @document_lengths Keyword.get(@config, :document_sequence_lengths, [128, 256, 384, 512])
+  @document_lengths Keyword.get(
+                      @config,
+                      :document_sequence_lengths,
+                      [128, 192, 256, 320, 384, 448, 512]
+                    )
 
-  # Task.async_stream concurrency for embedding calls; distinct from the
-  # Nx.Serving batch sizes, which are also the EXLA compile batch sizes.
-  @embed_concurrency Keyword.get(@config, :embed_concurrency, 32)
+  # Whole batches sent to the document serving at once: one running, one
+  # waiting, so the model never idles between batches
+  @batches_in_flight 2
+  @retry_delay_ms 1_000
   @query_batch_size Keyword.get(@config, :query_batch_size, 1)
   @query_batch_timeout Keyword.get(@config, :query_batch_timeout, 0)
-  @document_batch_size Keyword.get(@config, :document_batch_size, 32)
+  @document_batch_size Keyword.get(@config, :document_batch_size, 16)
   @document_batch_timeout Keyword.get(@config, :document_batch_timeout, 50)
 
   @tokenizer_key {__MODULE__, :tokenizer}
@@ -117,11 +124,17 @@ defmodule ExSemanticSearch.Embed do
   end
 
   @doc """
-  Embeds a list of document chunks (no prefix), batched by the serving.
+  Embeds a list of document chunks (no prefix). Results are in input order.
+
+  Chunks are sorted by token count and sent as whole batches, two at a
+  time, so each batch is padded only to its own longest chunk. Sent one by
+  one, chunks of different lengths split the serving's batches into
+  partial batches that cost as much as full ones (2.8x slower on a 10-K,
+  same vectors). A batch that fails is retried once.
 
   ## Options
 
-    * `:progress_fn` - called after each embedding completes with `{done, total}`
+    * `:progress_fn` - called after each batch with `{done, total}`
 
   """
   @spec embed_documents!([String.t()], keyword()) :: [embedding()]
@@ -130,21 +143,45 @@ defmodule ExSemanticSearch.Embed do
     total = length(texts)
 
     texts
-    |> Task.async_stream(&embed_document!/1,
-      max_concurrency: @embed_concurrency,
-      timeout: 120_000,
-      ordered: true
+    |> Enum.zip(count_tokens(texts))
+    |> Enum.with_index()
+    |> Enum.sort_by(fn {{_text, tokens}, _index} -> tokens end)
+    |> Enum.chunk_every(@document_batch_size)
+    |> Task.async_stream(&embed_batch_with_retry/1,
+      max_concurrency: @batches_in_flight,
+      timeout: 120_000
     )
-    |> Enum.map_reduce(0, fn
-      {:ok, embedding}, done ->
-        done = done + 1
+    |> Enum.flat_map_reduce(0, fn
+      {:ok, embedded}, done ->
+        done = done + length(embedded)
         if progress_fn, do: progress_fn.({done, total})
-        {embedding, done}
+        {embedded, done}
 
       {:exit, reason}, done ->
-        raise "Embedding task failed on chunk #{done + 1}/#{total}: #{inspect(reason)}"
+        raise "Embedding failed after #{done}/#{total} chunks: #{inspect(reason)}"
     end)
     |> elem(0)
+    |> Enum.sort_by(fn {index, _embedding} -> index end)
+    |> Enum.map(fn {_index, embedding} -> embedding end)
+  end
+
+  defp embed_batch_with_retry(items) do
+    embed_batch(items)
+  rescue
+    e ->
+      Logger.warning("Embedding batch failed, retrying once: #{Exception.message(e)}")
+      Process.sleep(@retry_delay_ms)
+      embed_batch(items)
+  end
+
+  defp embed_batch(items) do
+    texts = Enum.map(items, fn {{text, _tokens}, _index} -> text end)
+
+    items
+    |> Enum.zip(Nx.Serving.batched_run(@document_serving, texts))
+    |> Enum.map(fn {{_text_tokens, index}, %{embedding: tensor}} ->
+      {index, Nx.to_flat_list(tensor)}
+    end)
   end
 
   @doc """

@@ -43,7 +43,7 @@ defmodule ExSemanticSearch.EmbedTest do
       assert Embed.embed_documents!(texts, progress_fn: progress_fn) ==
                Enum.map(texts, &Embed.embed_document!/1)
 
-      assert_received {:progress, {1, 2}}
+      # Reported per batch; both fit in one
       assert_received {:progress, {2, 2}}
     end
 

@@ -136,7 +136,7 @@ Both rows use the original answer phrases. Two of them were later corrected (one
 | Research papers | 46.7 | 80.0 | 80.0 | 61.7 |
 | Technical (NIST, RFC) | 46.7 | 73.3 | 86.7 | 59.7 |
 
-On 18 held-out questions, written after all settings were fixed and never used for tuning (`test/data/eval/heldout.json`), it scores 50.0 / 83.3 / 94.4 / 62.4. A search takes about 4 seconds (p50 4.2 s, p95 5.0 s), almost all of it in the reranker; ingestion runs at about 6.5 chunks per second.
+On 18 held-out questions, written after all settings were fixed and never used for tuning (`test/data/eval/heldout.json`), it scores 50.0 / 83.3 / 94.4 / 62.4. A search takes about 4 seconds (p50 4.2 s, p95 5.0 s), almost all of it in the reranker. Ingestion runs at about 17 chunks per second: a 12-page contract takes ~3 s, the 171-page Meta 10-K ~28 s (documents are processed one at a time, in the background).
 
 **What a miss usually looks like.** Most remaining misses are questions asked in everyday words about something the document states in its own terms: "roll over" for *renew*, "the shortest password" for *memorized secrets SHALL be at least 8 characters*, "collect the username and password itself" for *the resource owner password credentials grant*. Asked with the document's terms, the same questions find the answer at rank 1–2. So: use the document's own terms when you know them, and treat *No strong match* as "not found with these words", not as "not in the documents".
 

@@ -24,8 +24,6 @@ defmodule ExSemanticSearch.Store do
 
   @topic "documents"
   # Chunks are embedded in batches so a transient failure only retries one batch
-  @embed_batch_size 64
-  @embed_retry_delay_ms 1_000
   # Stay well under PostgreSQL's 65,535 bind-parameter limit per insert
   @insert_batch_size 1_000
 
@@ -260,41 +258,11 @@ defmodule ExSemanticSearch.Store do
   end
 
   defp embed_all(doc_id, texts) do
-    total = length(texts)
-    broadcast({:ingest_progress, doc_id, 0, total})
+    broadcast({:ingest_progress, doc_id, 0, length(texts)})
 
-    texts
-    |> Enum.chunk_every(@embed_batch_size)
-    |> Enum.with_index()
-    |> Enum.flat_map(fn {batch, batch_index} ->
-      progress = progress_reporter(doc_id, batch_index * @embed_batch_size, total)
-      embed_with_retry(batch, batch_index, progress_fn: progress)
-    end)
-  end
-
-  # Turns per-batch progress into document-wide progress, every 8 chunks
-  defp progress_reporter(doc_id, offset, total) do
-    fn {done_in_batch, _batch_total} ->
-      done = offset + done_in_batch
-
-      if done == total or rem(done, 8) == 0,
-        do: broadcast({:ingest_progress, doc_id, done, total})
-    end
-  end
-
-  # Retries a failed batch once, so a single transient failure doesn't
-  # discard the work done so far.
-  defp embed_with_retry(batch, batch_index, opts) do
-    Embed.embed_documents!(batch, opts)
-  rescue
-    e ->
-      Logger.warning(
-        "Embedding batch #{batch_index} failed, retrying in #{@embed_retry_delay_ms}ms: " <>
-          Exception.message(e)
-      )
-
-      Process.sleep(@embed_retry_delay_ms)
-      Embed.embed_documents!(batch, opts)
+    Embed.embed_documents!(texts,
+      progress_fn: fn {done, total} -> broadcast({:ingest_progress, doc_id, done, total}) end
+    )
   end
 
   defp replace_chunks(doc, chunks, embeddings, parsed) do

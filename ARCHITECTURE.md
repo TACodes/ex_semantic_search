@@ -49,7 +49,7 @@ Results are passages of the user's own documents with their page and section, ne
 Telemetry, Repo, DNSCluster, PubSub, Cache (ETS), TaskSupervisor
 Recovery :reset          resets jobs/documents interrupted by a crash, before Oban starts
 QueryServing             embedding, batch 1, lengths 64/256
-DocumentServing          embedding, batch 32, lengths 128/256/384/512
+DocumentServing          embedding, batch 16, lengths 128-512 in steps of 64
 RerankServing            cross-encoder, batch 8, lengths 256/512
 Oban                     queue :ingest, concurrency 1
 Recovery :enqueue        queues documents that are waiting for (re)indexing
@@ -130,7 +130,9 @@ Each chunk records `chunk_index`, `heading`, `page_start` and `page_end` (pages 
 
 ## 6. Embedding
 
-`Embed` loads the model once and runs two `Nx.Serving` processes on it: a query serving (batch 1, no batching delay) and a document serving (batch 32, 50 ms batching window). Each is compiled for several input lengths and pads every input to the smallest that fits, so a 100-token chunk doesn't pay for 512.
+`Embed` loads the model once and runs two `Nx.Serving` processes on it: a query serving (batch 1, no batching delay) and a document serving (batch 16). Each is compiled for several input lengths (documents: 128 to 512 tokens in steps of 64) and pads a batch to the smallest that fits its longest input, so a 100-token chunk doesn't pay for 512.
+
+**Ingestion speed**: embedding is ~95% of ingestion time (parsing the 171-page Meta 10-K takes 2.4 s, chunking 0.4 s). `Embed.embed_documents!/2` sorts a document's chunks by token count and sends them as whole batches, two in flight, then restores their order. It used to send chunks one by one; the serving groups requests by padded length, so each group of mixed-length chunks ran as several partial batches, each costing as much as a full one. Measured on the Meta 10-K (541 chunks, Ryzen 7 7735U, AC power): 69.6 s → 25.0 s, with the same vectors (cosine ≥ 0.9999997 to the old ones, i.e. float rounding) and unchanged eval results. Batch 16 is as fast as 32 and wastes less on short documents; 64 is slower. Splitting the CPU into two XLA devices running batches in parallel gained another 12%, not enough to justify the extra environment setting.
 
 **Model**: `BAAI/bge-small-en-v1.5` (384 dimensions), pinned to a Hugging Face commit. Chosen by comparing candidates on the evaluation set (see [§12](#12-design-decisions-and-their-evidence)).
 
@@ -248,6 +250,7 @@ Every setting below was chosen with `mix search.eval` on the bundled set (60 que
 | 20 rerank candidates (not 30 or 40) | 30: MRR +0.2 but reports −5.4 and 50% slower; 40: no better, and an unanswerable question rose to p = 0.19 |
 | Reranker score alone decides the order | Blending it with the first-stage (RRF) rank, any weight tried: MRR ≤ 68.1 vs 68.2 |
 | Reranker sees section heading + passage, not the document title | With the title: MRR +2.0 overall, but legal −6.5 (GDPR recitals overtook the binding articles) |
+| Document embedding: sorted, whole batches of 16, 64-token length steps | Ingestion of the 9 eval documents 333.6 s → 110.6 s (5.8 → 17.4 chunks/s); identical vectors and eval results |
 | **Embedding `bge-small-en-v1.5`** | `bge-base-en-v1.5` and `snowflake-arctic-embed-m-v1.5` were not better and embed 3× slower |
 | **Mean pooling** | Vector search alone: MRR 51.2 vs 48.0 for `[CLS]`; full pipeline 67.6 vs 66.5 |
 | **Numbered-heading inference** on | Technical MRR 42.7 → 52.3, reports 71.7 → 82.2, research 69.7 → 61.7 (two borderline questions, both papers' headings correct); overall 64.3 → 66.5; without it an unanswerable question scored p = 0.98 |
