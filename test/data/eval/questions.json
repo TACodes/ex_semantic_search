@@ -15,7 +15,7 @@
     {"doc": "gdpr", "q": "From what age can a child agree to an online service using their data without a parent?", "keys": ["Where the child is below the age"]},
     {"doc": "gdpr", "q": "What is the highest fine for breaking the core data processing principles?", "keys": ["up to 4 % of the total worldwide annual turnover"]},
     {"doc": "gdpr", "q": "In which cases must an organisation appoint a privacy officer?", "keys": ["shall designate a data protection officer"]},
-    {"doc": "gdpr", "q": "How long does a company have to answer when someone asks for a copy of their data?", "keys": ["within one month of receipt of the request"]},
+    {"doc": "gdpr", "q": "How long does a company have to answer when someone asks for a copy of their data?", "keys": ["period of one month beginning with the relevant time", "at the latest within one month"]},
     {"doc": "gdpr", "q": "Can I make a company delete everything it holds about me?", "keys": ["the right to obtain from the controller the erasure of personal data"]},
     {"doc": "gdpr", "q": "Which sensitive kinds of information, like health or religious beliefs, get extra protection?", "keys": ["revealing racial or ethnic origin"]},
     {"doc": "gdpr", "q": "When is a risk assessment required before starting new data processing?", "keys": ["prior to the processing, carry out an assessment of the impact"]},
@@ -30,7 +30,7 @@
 
     {"doc": "nist", "q": "What's the shortest password users must be allowed to pick?", "keys": ["at least 8 characters in length"]},
     {"doc": "nist", "q": "Should we make people change their passwords every 90 days?", "keys": ["SHOULD NOT require memorized secrets to be changed arbitrarily"]},
-    {"doc": "nist", "q": "Is it a good idea to require uppercase letters, digits and symbols in passwords?", "keys": ["SHOULD NOT impose other composition rules"]},
+    {"doc": "nist", "q": "Is it a good idea to require uppercase letters, digits and symbols in passwords?", "keys": ["SHOULD NOT impose other composition rules", "users respond in very predictable ways to the requirements imposed by composition rules", "not to require excessively long or complex memorized secrets"]},
     {"doc": "nist", "q": "Should new passwords be screened against lists of leaked ones?", "keys": ["obtained from previous breach corpuses"]},
     {"doc": "nist", "q": "How many failed sign-in attempts in a row may an account allow?", "keys": ["limit consecutive failed authentication attempts on a single account to no more than 100"]},
     {"doc": "nist", "q": "How often must users log in again during a long session at the AAL2 level?", "keys": ["At AAL2, authentication of the subscriber SHALL be repeated"]},

@@ -1,0 +1,197 @@
+{
+  "description": "Held-out check written on 2026-11-30 from randomly sampled passages (2 per document; passages without an answerable statement skipped). Not used to tune any setting.",
+  "documents": [
+    {
+      "id": "gdpr",
+      "type": "legal",
+      "title": "UK GDPR (Regulation (EU) 2016/679)",
+      "path": "test/data/eval/gdpr-uk.html"
+    },
+    {
+      "id": "contract",
+      "type": "legal",
+      "title": "Master Supply Agreement (Premier Nutrition / Fonterra)",
+      "path": "test/data/eval/cuad-master-supply-agreement.pdf"
+    },
+    {
+      "id": "nist",
+      "type": "technical",
+      "title": "NIST SP 800-63B Digital Identity Guidelines",
+      "path": "test/data/eval/nist-sp-800-63b.pdf"
+    },
+    {
+      "id": "rfc9700",
+      "type": "technical",
+      "title": "RFC 9700 OAuth 2.0 Security Best Current Practice",
+      "path": "test/data/eval/rfc9700.docx"
+    },
+    {
+      "id": "meta",
+      "type": "reports",
+      "title": "Meta 10-K 2022",
+      "path": "test/data/meta-10-k.pdf"
+    },
+    {
+      "id": "goog",
+      "type": "reports",
+      "title": "Alphabet 10-K 2024",
+      "path": "test/data/goog-10-k.pdf"
+    },
+    {
+      "id": "fsr",
+      "type": "reports",
+      "title": "Federal Reserve Financial Stability Report April 2024",
+      "path": "test/data/eval/fed-fsr-2024-04.pdf"
+    },
+    {
+      "id": "sbert",
+      "type": "research",
+      "title": "Sentence-BERT (EMNLP 2019)",
+      "path": "test/data/eval/sbert-d19-1410.pdf"
+    },
+    {
+      "id": "dpr",
+      "type": "research",
+      "title": "Dense Passage Retrieval (EMNLP 2020)",
+      "path": "test/data/eval/dpr-2020-emnlp-main-550.pdf"
+    }
+  ],
+  "questions": [
+    {
+      "doc": "gdpr",
+      "q": "Are there exemptions from the data protection rules for journalism?",
+      "keys": [
+        "processing carried out for journalistic purposes"
+      ]
+    },
+    {
+      "doc": "gdpr",
+      "q": "When does an organisation have to check again whether its processing still matches its impact assessment?",
+      "keys": [
+        "carry out a review to assess if processing is performed in accordance with the data protection impact assessment"
+      ]
+    },
+    {
+      "doc": "contract",
+      "q": "Is the buyer committed to purchasing any particular quantity from the supplier?",
+      "keys": [
+        "guarantee that either Party will supply or purchase any specific"
+      ]
+    },
+    {
+      "doc": "contract",
+      "q": "Does the supplier guarantee that the ingredients are not contaminated or mislabelled?",
+      "keys": [
+        "will not be adulterated or misbranded"
+      ]
+    },
+    {
+      "doc": "nist",
+      "q": "How long should a credential provider keep records when no law requires a retention period?",
+      "keys": [
+        "to determine how long records should be retained"
+      ]
+    },
+    {
+      "doc": "nist",
+      "q": "Can a login session token survive an app restart or a reboot of the device?",
+      "keys": [
+        "SHALL NOT be retained across a restart"
+      ]
+    },
+    {
+      "doc": "rfc9700",
+      "q": "How can I stop the browser from passing the authorization code to other websites?",
+      "keys": [
+        "Referrer-Policy: no-referrer"
+      ]
+    },
+    {
+      "doc": "rfc9700",
+      "q": "How does an attacker use a stolen authorization code to get into someone else's account?",
+      "keys": [
+        "the attacker replaces the newly created authorization code with the stolen authorization code"
+      ]
+    },
+    {
+      "doc": "meta",
+      "q": "What was Meta's average revenue per person for the whole of 2022?",
+      "keys": [
+        "annual worldwide ARPP in 2022"
+      ]
+    },
+    {
+      "doc": "meta",
+      "q": "How much debt did Meta raise in 2022 and when does it mature?",
+      "keys": [
+        "issued an aggregate of $10.0 billion principal amount of the Notes"
+      ]
+    },
+    {
+      "doc": "goog",
+      "q": "How does Alphabet split its business into reporting segments?",
+      "keys": [
+        "We report Google in two segments, Google Services and Google Cloud"
+      ]
+    },
+    {
+      "doc": "goog",
+      "q": "Which ad products does Google Network revenue come from?",
+      "keys": [
+        "participating in AdMob, AdSense, and Google Ad Manager"
+      ]
+    },
+    {
+      "doc": "fsr",
+      "q": "How big had hedge funds' Treasury basis trade become?",
+      "keys": [
+        "one measure of the Treasury cash-futures basis trade"
+      ]
+    },
+    {
+      "doc": "fsr",
+      "q": "How much of their credit lines were nonbank financial firms actually drawing?",
+      "keys": [
+        "averaged close to 50 percent of total committed amounts"
+      ]
+    },
+    {
+      "doc": "sbert",
+      "q": "What score does the large model trained only on NLI data reach on the STS benchmark?",
+      "keys": [
+        "SBERT-NLI-large 79.23"
+      ]
+    },
+    {
+      "doc": "sbert",
+      "q": "By how much does the method improve results on the SentEval toolkit?",
+      "keys": [
+        "improvement of 2.1 and 2.6 points"
+      ]
+    },
+    {
+      "doc": "dpr",
+      "q": "Why was the earlier ORQA approach to dense retrieval considered problematic?",
+      "keys": [
+        "ICT pretraining is computationally intensive"
+      ]
+    },
+    {
+      "doc": "dpr",
+      "q": "How were the end-to-end question answering results scored?",
+      "keys": [
+        "measured by exact match with the reference answer"
+      ]
+    },
+    {
+      "doc": null,
+      "q": "What is the boiling point of ethanol?",
+      "keys": []
+    },
+    {
+      "doc": null,
+      "q": "Who wrote the novel Pride and Prejudice?",
+      "keys": []
+    }
+  ]
+}

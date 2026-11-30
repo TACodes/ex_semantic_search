@@ -22,6 +22,8 @@ defmodule Mix.Tasks.Search.Eval do
       mix search.eval --reranker BAAI/bge-reranker-base
       mix search.eval --mode semantic        # or keyword
       mix search.eval --keep                 # keep documents for faster reruns
+      mix search.eval --fresh --keep         # re-ingest (after a parser or model change), then keep
+      mix search.eval --no-infer-headings    # ingest without numbered-heading inference
       mix search.eval --keep --set rerank_candidates=20 --set per_document_limit=none
 
   `--set` overrides any `ExSemanticSearch.Search` setting for this run.
@@ -47,6 +49,8 @@ defmodule Mix.Tasks.Search.Eval do
     reranker: :string,
     mode: :string,
     keep: :boolean,
+    fresh: :boolean,
+    infer_headings: :boolean,
     set: :keep
   ]
 
@@ -55,6 +59,14 @@ defmodule Mix.Tasks.Search.Eval do
     {opts, _rest} = OptionParser.parse!(args, strict: @switches)
 
     apply_settings(Keyword.get_values(opts, :set))
+
+    if opts[:infer_headings] == false do
+      Application.put_env(:ex_semantic_search, ExSemanticSearch.FileParser.Headings,
+        enabled: false
+      )
+
+      info("Heading inference: off")
+    end
 
     if reranker = opts[:reranker] do
       Application.put_env(:ex_semantic_search, ExSemanticSearch.Rerank,
@@ -77,7 +89,9 @@ defmodule Mix.Tasks.Search.Eval do
     header("INGESTION")
 
     try do
-      {doc_ids, ingest_stats} = ingest_all(documents, opts[:keep])
+      {doc_ids, ingest_stats} =
+        ingest_all(documents, opts[:keep] == true and opts[:fresh] != true)
+
       check_answer_keys(questions, doc_ids)
 
       header("SEARCH")
@@ -136,6 +150,8 @@ defmodule Mix.Tasks.Search.Eval do
   end
 
   defp parse_value(value) when value in ["none", "nil"], do: nil
+  defp parse_value("true"), do: true
+  defp parse_value("false"), do: false
 
   defp parse_value(value) do
     case Integer.parse(value) do
@@ -351,7 +367,18 @@ defmodule Mix.Tasks.Search.Eval do
         correct_top: probabilities(for r <- answerable, r.rank == 1, do: r.top_probability),
         unanswerable_top: probabilities(for r <- results, r.doc == nil, do: r.top_probability)
       },
-      misses: for(r <- answerable, r.rank == nil, do: %{doc: r.doc, question: r.question})
+      misses: for(r <- answerable, r.rank == nil, do: %{doc: r.doc, question: r.question}),
+      # Every question's rank, so two runs can be compared question by question
+      questions:
+        Enum.map(results, fn r ->
+          %{
+            question: r.question,
+            doc: r.doc,
+            type: types[r.doc],
+            rank: r.rank,
+            top_probability: r.top_probability && Float.round(r.top_probability, 3)
+          }
+        end)
     }
   end
 
