@@ -34,7 +34,24 @@ defmodule ExSemanticSearch.FileParser.Headings do
   `config :ex_semantic_search, ExSemanticSearch.FileParser.Headings, enabled: false`.
   """
 
-  @numbered ~r/^(?:(?<keyword>(?i:article|section|part|chapter|item|schedule|exhibit|annex|appendix|attachment|clause))\s+)?(?<number>[0-9]{1,3}[A-Z]?(?:\.[0-9]{1,3})*|[A-Z](?:\.[0-9]{1,3})+|[IVXLC]{1,7}|[A-Z])(?:\s*[.:—–-]\s*|\s+)(?<title>\p{Lu}[^.!?]{0,100}?)[.:]?$/u
+  # "Section 4.", "ARTICLE XII", "Item 1A.", "A.2", "Appendix B —": keyword, number, separator
+  @number_prefix "^(?:(?<keyword>(?i:article|section|part|chapter|item|schedule|exhibit|annex|appendix|attachment|clause))\\s+)?(?<number>[0-9]{1,3}[A-Z]?(?:\\.[0-9]{1,3})*|[A-Z](?:\\.[0-9]{1,3})+|[IVXLC]{1,7}|[A-Z])(?:\\s*[.:—–-]\\s*|\\s+)"
+  # A heading on its own line: "6 Term and Termination."
+  # A title may contain a full stop not followed by a space ("U.S. Government"),
+  # and a run-in title doesn't end at an initial ("U.S. ")
+  @title_char "(?:[^.!?]|\\.(?=\\S)|(?<=\\b\\p{Lu})\\.\\s)"
+  @numbered Regex.compile!(
+              @number_prefix <> "(?<title>\\p{Lu}" <> @title_char <> "{0,100}?)[.:]?$",
+              "u"
+            )
+  # A run-in heading that starts a paragraph, as contracts often have:
+  # "7 Indemnification and Insurance. 7.1 Each Party will defend ..."
+  @run_in Regex.compile!(
+            @number_prefix <>
+              "(?<title>\\p{Lu}" <> @title_char <> "{0,80}?)(?<!\\b\\p{Lu})\\.\\s+(?<rest>\\S.*)$",
+            "us"
+          )
+  @max_run_in_words 8
   # After these words a single letter names an attachment ("Appendix C"), not
   # a Roman numeral
   @lettered_keywords ~w(schedule exhibit annex appendix attachment)
@@ -86,35 +103,58 @@ defmodule ExSemanticSearch.FileParser.Headings do
 
     if length(ordered) >= @min_headings and
          length(ordered) >= @min_ordered_share * length(candidates),
-       do: mark_headings(blocks, Map.new(ordered, &{&1.index, &1.level})),
+       do: mark_headings(blocks, Map.new(ordered, &{&1.index, &1})),
        else: blocks
   end
 
-  defp mark_headings(blocks, levels) do
+  # A run-in heading is split off its paragraph: heading, then the rest as text
+  defp mark_headings(blocks, accepted) do
     blocks
     |> Enum.with_index()
-    |> Enum.map(fn {block, index} ->
-      case levels do
-        %{^index => level} -> %{block | type: :heading, level: level}
-        _ -> block
+    |> Enum.flat_map(fn {block, index} ->
+      case accepted do
+        %{^index => %{rest: nil, level: level}} ->
+          [%{block | type: :heading, level: level}]
+
+        %{^index => %{rest: rest, level: level, heading: heading}} ->
+          [%{block | type: :heading, text: heading, level: level}, %{block | text: rest}]
+
+        _ ->
+          [block]
       end
     end)
   end
 
   defp candidate(%{type: :text, text: text}) do
-    with true <- String.length(text) <= @max_length,
-         %{"keyword" => keyword, "number" => number, "title" => title} <-
-           Regex.named_captures(@numbered, text),
-         {:ok, key} <- sort_key(number, String.downcase(keyword)),
-         true <- title_like?(title) do
-      # "6" -> 2, "6.1" -> 3, "A.1" -> 3, "Article XII" -> 2
-      %{key: key, level: min(length(key) + 1, 6), title: title}
+    if String.length(text) <= @max_length and Regex.match?(@numbered, text),
+      do: numbered_candidate(Regex.named_captures(@numbered, text), nil),
+      else: run_in_candidate(text)
+  end
+
+  defp candidate(_block), do: nil
+
+  defp run_in_candidate(text) do
+    with %{"title" => title, "rest" => rest} = captures <- Regex.named_captures(@run_in, text),
+         true <- length(String.split(title)) <= @max_run_in_words,
+         candidate when candidate != nil <- numbered_candidate(captures, rest) do
+      heading =
+        text |> String.slice(0, String.length(text) - String.length(rest)) |> String.trim()
+
+      %{candidate | heading: String.trim_trailing(heading, ".")}
     else
       _ -> nil
     end
   end
 
-  defp candidate(_block), do: nil
+  defp numbered_candidate(%{"keyword" => keyword, "number" => number, "title" => title}, rest) do
+    with {:ok, key} <- sort_key(number, String.downcase(keyword)),
+         true <- title_like?(title) do
+      # "6" -> 2, "6.1" -> 3, "A.1" -> 3, "Article XII" -> 2
+      %{key: key, level: min(length(key) + 1, 6), title: title, rest: rest, heading: nil}
+    else
+      _ -> nil
+    end
+  end
 
   defp title_like?(title) do
     words = String.split(title)
@@ -187,7 +227,10 @@ defmodule ExSemanticSearch.FileParser.Headings do
       |> Enum.zip(stops)
       |> Enum.reverse()
       |> Enum.reduce({[], nil}, fn {candidate, stop}, {kept, next_kept} ->
-        own_text = elem(prefix, stop) - elem(prefix, candidate.index + 1)
+        # A run-in heading's own text starts in its paragraph
+        own_text =
+          elem(prefix, stop) - elem(prefix, candidate.index + 1) +
+            String.length(candidate.rest || "")
 
         if own_text >= @min_section_chars or sub_section?(next_kept, candidate),
           do: {[candidate | kept], candidate},

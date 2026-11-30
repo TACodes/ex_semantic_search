@@ -239,13 +239,28 @@ defmodule ExSemanticSearchWeb.SearchLive do
           </p>
 
           <div
-            :if={@reranked and @results != [] and hd(@results).relevance == :weak}
-            class="alert alert-warning mt-3"
+            :if={@reranked and @results != [] and hd(@results).relevance != :strong}
+            class={[
+              "alert mt-3",
+              if(hd(@results).relevance == :weak, do: "alert-warning", else: "alert-info alert-soft")
+            ]}
             id="no-strong-match"
           >
-            <.icon name="hero-exclamation-triangle" class="size-5" />
+            <.icon
+              name={
+                if hd(@results).relevance == :weak,
+                  do: "hero-exclamation-triangle",
+                  else: "hero-information-circle"
+              }
+              class="size-5"
+            />
             <span>
-              No strong match. These are the closest passages, but they may not answer your question.
+              <span :if={hd(@results).relevance == :weak}>
+                No strong match. These are the closest passages, but they may not answer your question.
+              </span>
+              <span :if={hd(@results).relevance != :weak}>
+                No strong match. Check whether these passages answer your question.
+              </span>
               If you know the term the document itself uses (say "renewal" rather than "roll over"),
               try searching with it.
             </span>

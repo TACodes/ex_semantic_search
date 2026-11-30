@@ -125,18 +125,18 @@ Results on a 16-core CPU without GPU, default settings (Hit@k: share of question
 | | Hit@1 | Hit@5 | Hit@10 | MRR@10 |
 |---|---|---|---|---|
 | Original version | 33.3 | 60.0 | 60.0 | 44.0 |
-| **Current version** | **58.3** | **83.3** | **88.3** | **69.3** |
+| **Current version** | **56.7** | **83.3** | **88.3** | **68.6** |
 
-Both rows use the original answer phrases. Two of them were later corrected (one pointed at the wrong article of the amended UK GDPR, one accepted only one of two passages that answer the question); with the corrections the current version scores 60.0 / 86.7 / 90.0 / 71.3:
+Both rows use the original answer phrases. Two of them were later corrected (one pointed at the wrong article of the amended UK GDPR, one accepted only one of two passages that answer the question); with the corrections the current version scores 58.3 / 86.7 / 90.0 / 70.6:
 
 | Type | Hit@1 | Hit@5 | Hit@10 | MRR@10 |
 |---|---|---|---|---|
 | Legal (contract, GDPR) | 73.3 | 93.3 | 93.3 | 82.2 |
-| Reports (10-Ks, Fed report) | 73.3 | 100.0 | 100.0 | 81.7 |
+| Reports (10-Ks, Fed report) | 66.7 | 100.0 | 100.0 | 78.9 |
 | Research papers | 46.7 | 80.0 | 80.0 | 61.7 |
 | Technical (NIST, RFC) | 46.7 | 73.3 | 86.7 | 59.7 |
 
-On 18 held-out questions, written after all settings were fixed and never used for tuning (`test/data/eval/heldout.json`), it scores 50.0 / 83.3 / 94.4 / 62.4. A search takes about 4 seconds (p50 4.1 s, p95 4.9 s), almost all of it in the reranker; ingestion runs at about 6.5 chunks per second.
+On 18 held-out questions, written after all settings were fixed and never used for tuning (`test/data/eval/heldout.json`), it scores 50.0 / 83.3 / 94.4 / 62.4. A search takes about 4 seconds (p50 4.2 s, p95 5.0 s), almost all of it in the reranker; ingestion runs at about 6.5 chunks per second.
 
 **What a miss usually looks like.** Most remaining misses are questions asked in everyday words about something the document states in its own terms: "roll over" for *renew*, "the shortest password" for *memorized secrets SHALL be at least 8 characters*, "collect the username and password itself" for *the resource owner password credentials grant*. Asked with the document's terms, the same questions find the answer at rank 1–2. So: use the document's own terms when you know them, and treat *No strong match* as "not found with these words", not as "not in the documents".
 

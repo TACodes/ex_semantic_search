@@ -237,6 +237,43 @@ defmodule ExSemanticSearch.FileParserTest do
              ]
     end
 
+    test "splits a run-in heading off the paragraph it starts" do
+      blocks =
+        Headings.infer(
+          sections(["1 Scope", "2 Terms"]) ++
+            [
+              t(
+                "3 Payment. The buyer pays each invoice within forty-five days of receipt, by bank transfer."
+              ),
+              t(
+                "16 U.S. Government Regulations. During the performance of this contract the supplier complies with all applicable rules."
+              )
+            ] ++ sections(["17 Notices"])
+        )
+
+      assert heading_texts(blocks) ==
+               ["1 Scope", "2 Terms", "3 Payment", "16 U.S. Government Regulations", "17 Notices"]
+
+      assert Enum.any?(
+               blocks,
+               &(&1.type == :text and String.starts_with?(&1.text, "The buyer pays"))
+             )
+    end
+
+    test "a numbered sentence is not a run-in heading" do
+      blocks =
+        Headings.infer(
+          sections(["1 Scope", "2 Terms", "3 Delivery"]) ++
+            [
+              t(
+                "4. Supplier shall deliver the goods. Delivery is made to the address the buyer names."
+              )
+            ]
+        )
+
+      assert heading_texts(blocks) == ["1 Scope", "2 Terms", "3 Delivery"]
+    end
+
     test "a bare letter is not a section number without a word such as Appendix" do
       blocks = Headings.infer(sections(["1 Scope", "2 Terms", "3 Fees", "B Pricing"]))
       assert heading_texts(blocks) == ["1 Scope", "2 Terms", "3 Fees"]
