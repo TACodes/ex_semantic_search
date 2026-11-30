@@ -122,8 +122,11 @@ defmodule ExSemanticSearchWeb.SearchLiveTest do
   end
 
   test "shows ten results at a time", %{conn: conn} do
+    # Long enough for more than 20 chunks, so a second page exists
     for i <- 1..4 do
-      text = Enum.map_join(1..60, " ", &"Report #{i} section #{&1} discusses revenue and growth.")
+      text =
+        Enum.map_join(1..150, " ", &"Report #{i} section #{&1} discusses revenue and growth.")
+
       {:ok, _} = Store.ingest_document("Report #{i}", text)
     end
 

@@ -246,6 +246,8 @@ defmodule ExSemanticSearchWeb.SearchLive do
             <.icon name="hero-exclamation-triangle" class="size-5" />
             <span>
               No strong match. These are the closest passages, but they may not answer your question.
+              If you know the term the document itself uses (say "renewal" rather than "roll over"),
+              try searching with it.
             </span>
           </div>
 
