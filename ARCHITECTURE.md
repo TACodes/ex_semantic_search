@@ -95,8 +95,14 @@ upload / paste / mix search.ingest
 
 What the XHTML walk keeps and fixes:
 
-- **Pages**: Tika wraps each PDF page in `<div class="page">`; every block records its page.
+- **Pages**: Tika wraps each PDF page in `<div class="page">`; every block records its page. Text outside the pages is dropped: Tika puts the PDF's bookmark outline there, which used to be indexed as a list of titles on the last page.
 - **Headings**: `<h1>`–`<h6>` from Word heading styles, OpenDocument and HTML. "Headings" that are only numbering (`1.`, `(a)`, as in legislation HTML) are folded into the paragraph they number, so they don't replace the real section title.
+- **Numbered headings in documents without heading markup** (`FileParser.Headings`): PDFs and plain text keep their structure only as numbered lines ("6 Term and Termination", "Item 1A. Risk Factors", "ARTICLE XII Governing Law", "Appendix A — …", "A.2 Length"). Every document is laid out differently, so these become headings only where the structure is clear, because a wrong heading does more harm than a missing one:
+  - the line is short, starts with a section number and reads like a title (most longer words capitalised), so "1. Supplier shall deliver the goods" stays text;
+  - it has a few lines of its own text (80+ characters), or is the parent of a sub-section that does. This leaves tables of contents, indexes, chart labels and "Item 1B … None." as text, and stops a wrong heading cutting a section into fragments;
+  - the document's section numbers, in reading order, mostly follow one sequence: each greater than the one before (`4` < `4.1` < `4.2` < `5`, Roman numerals by value, lettered appendices after all numbers), or starting again at `1`/`I`, as exhibits and schedules do. At least three lines and 75% of the candidates must fit; otherwise the document gets no inferred headings at all (the Fed report's chart labels, for example).
+
+  Measured on the evaluation set, inferred headings raised MRR@10 for technical documents from 42.7 to 52.3 and for reports from 71.7 to 82.2, and kept unanswerable questions from looking like strong matches. `config :ex_semantic_search, ExSemanticSearch.FileParser.Headings, enabled: false` turns them off.
 - **Tables**: one block per row, cells joined by `|`.
 - **Running headers, footers and margin notes**: short lines repeated on at least 30% of a PDF's pages are removed, as are page numbers at page edges.
 - **Hyphenation**: words split across line breaks (`inter-\nnational`) are joined; soft hyphens and control characters are dropped.
@@ -128,7 +134,7 @@ Each chunk records `chunk_index`, `heading`, `page_start` and `page_end` (pages 
 
 **Model**: `BAAI/bge-small-en-v1.5` (384 dimensions), pinned to a Hugging Face commit. Chosen by comparing candidates on the evaluation set (see [§12](#12-design-decisions-and-their-evidence)).
 
-**Pooling**: BGE models are trained to use the final hidden state of the `[CLS]` token as the sentence vector (see the model's `1_Pooling/config.json`: `pooling_mode_cls_token: true`). The servings use `output_pool: :cls_token_pooling` and L2-normalize, so cosine similarity equals the dot product. (An earlier version used mean pooling, which doesn't match how the model was trained.)
+**Pooling**: mean pooling over the token outputs, L2-normalized, so cosine similarity equals the dot product. The model card recommends the `[CLS]` token instead (`1_Pooling/config.json`: `pooling_mode_cls_token: true`), but on the evaluation set mean pooling scored better, both for vector search alone (MRR@10 51.2 vs 48.0) and for the full pipeline (67.6 vs 66.5). The setting is `Embed.pooling`; changing it requires `mix search.reindex`.
 
 **Asymmetric prefixes**: queries get the instruction `Represent this sentence for searching relevant passages: `; documents get none. Query embeddings are cached (ETS, 30 minutes).
 
@@ -144,13 +150,14 @@ query ──┬─ vector search:  embed query → ORDER BY cosine distance (HNS
         │    SET LOCAL hnsw.iterative_scan = relaxed_order when filtering
         └─ keyword search: chunks matching ANY query word, those matching ALL first,
              ranked by ts_rank_cd / ts_rank, LIMIT 60
-             (queries using "phrases", or, -exclude are taken literally)
+             (queries using "phrases", upper-case OR, -exclude are taken literally;
+              a lower-case "or" in a question is an ordinary word)
    ↓
-weighted Reciprocal Rank Fusion  →  top 30
+weighted Reciprocal Rank Fusion  →  top 20
    ↓
 cross-encoder rerank: score (query, heading + passage) pairs, sort by score
    ↓
-at most 3 chunks per document (no limit when searching one document)
+optional cap on chunks per document (off by default; never when searching one document)
    ↓
 results with score, probability = sigmoid(score), label strong/possible/weak
 ```
@@ -165,7 +172,7 @@ score(chunk) = w_semantic / (k + rank_semantic) + w_keyword / (k + rank_keyword)
 
 **Why "any word" keyword matching?** `websearch_to_tsquery` requires every word; a natural question ("how much notice is needed if we don't want the contract to roll over") almost never has all its words in one passage, so keyword search returned nothing and contributed nothing. Chunks matching all words still rank first.
 
-**Why rerank?** Both retrievers compare separately computed representations. A cross-encoder reads question and passage together, which is far more accurate, but too slow for a whole library — so it re-scores only the top 30. Its score also gives an absolute relevance signal, which RRF can't: the labels and the "No strong match" warning come from it.
+**Why rerank?** Both retrievers compare separately computed representations. A cross-encoder reads question and passage together, which is far more accurate, but too slow for a whole library — so it re-scores only the top 20 (`bge-reranker-base` takes about 0.2 s per passage on a 16-core CPU). Its score also gives an absolute relevance signal, which RRF can't: the labels and the "No strong match" warning come from it.
 
 **Highlighting**: `Search.highlight/2` runs PostgreSQL `ts_headline` with the query's words (stemmed, so "renewal" marks "renews"), using control characters as markers. The LiveView escapes all document text and adds only its own `<mark>`/`<br>` tags.
 
@@ -223,11 +230,33 @@ oban_jobs, …                        -- background jobs
 
 The bundled set covers four document types (legal, technical, reports, research) so that no setting is tuned for one kind of document. A change is accepted only if it improves the overall score without making any type worse.
 
+Useful switches: `--keep` reuses the ingested documents between runs, `--fresh --keep` re-ingests (needed after a parser, chunker or embedding change), `--set key=value` overrides a search setting, `--reranker REPO` tries another cross-encoder, `--no-infer-headings` ingests without numbered-heading inference, and `--out FILE` writes the report with every question's rank, so two runs can be compared question by question.
+
+**Held-out check.** `test/data/eval/heldout.json` holds questions written after the settings were chosen, from passages sampled at random (two per document), and never used for tuning. Run it with `mix search.eval --keep --questions test/data/eval/heldout.json` to check that a result on the main set isn't an artefact of tuning on it. With 15 questions per type, one question moves a type's score by about 7 points, so small differences are noise.
+
 ---
 
 ## 12. Design decisions and their evidence
 
-<!-- EVAL-EVIDENCE -->
+Every setting below was chosen with `mix search.eval` on the bundled set (60 questions, four document types), accepting a change only if it raised the overall score without making a type worse. Numbers are Hit@1 / Hit@5 / Hit@10 / MRR@10 overall unless noted; one question moves a type's score by about 7 points, so differences of one question are treated as noise.
+
+| Decision | Evidence |
+|---|---|
+| **Original version** (baseline) | 33.3 / 60.0 / 60.0 / 44.0, ~0.1 s per search |
+| No per-document cap on results | Hit@10 68 → 85: capping at 3 chunks per document pushed right answers out of the top 10 |
+| **Reranker `BAAI/bge-reranker-base`**, 20 candidates | 51.7 / 81.7 / 86.7 / 63.6, every type above baseline, ~4.5 s per search. `ms-marco-MiniLM-L6-v2`: 41.7 / 73.3 / 85.0 / 56.0 at ~1.1 s. The larger `bge-reranker-v2-m3`: MRR 66.3 vs 68.2, 15 s per search, same misses |
+| 20 rerank candidates (not 30 or 40) | 30: MRR +0.2 but reports −5.4 and 50% slower; 40: no better, and an unanswerable question rose to p = 0.19 |
+| Reranker score alone decides the order | Blending it with the first-stage (RRF) rank, any weight tried: MRR ≤ 68.1 vs 68.2 |
+| Reranker sees section heading + passage, not the document title | With the title: MRR +2.0 overall, but legal −6.5 (GDPR recitals overtook the binding articles) |
+| **Embedding `bge-small-en-v1.5`** | `bge-base-en-v1.5` and `snowflake-arctic-embed-m-v1.5` were not better and embed 3× slower |
+| **Mean pooling** | Vector search alone: MRR 51.2 vs 48.0 for `[CLS]`; full pipeline 67.6 vs 66.5 |
+| **Numbered-heading inference** on | Technical MRR 42.7 → 52.3, reports 71.7 → 82.2, research 69.7 → 61.7 (two borderline questions, both papers' headings correct); overall 64.3 → 66.5; without it an unanswerable question scored p = 0.98 |
+| Lower-case "or" is a word, not search syntax | A question containing "or" required every other word to match: legal MRR 75.6 → 82.2, one miss → rank 1 |
+| Match labels: Strong ≥ 0.5, Possible ≥ 0.1 | Top result of the 10 unanswerable questions (main and held-out): max p = 0.06, so they are always *Weak*; correct top answers: median 0.79, 10th percentile 0.08 |
+| **Current version** | 60.0 / 86.7 / 90.0 / 71.3 (58.3 / 83.3 / 88.3 / 69.3 with the original answer phrases, comparable to the baseline row); held-out set: 50.0 / 83.3 / 94.4 / 62.4; 4.1 s per search |
+
+**Where the remaining misses come from** (`search.eval --out` plus a per-question trace of every stage): most are questions in everyday words for something the document says in its own terms ("roll over" / *renew*). Even the single sentence holding the answer gets a reranker probability near 0 for them, with either reranker; asked in the document's terms, all were found at rank 1–2. The rest sit just outside the 20 reranked candidates. Two answer phrases in the set were wrong and are corrected: the UK GDPR as amended in 2025 moved the one-month response deadline from Article 12 to Article 12A, and NIST's Appendix A.3 also answers the password-composition question.
+
 
 ---
 

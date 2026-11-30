@@ -32,7 +32,7 @@ It finds passages; it does not write answers (it is not a RAG / chatbot app), so
 | Jobs | Oban |
 | ML runtime | Nx, EXLA, Bumblebee |
 | Embedding model | BAAI/bge-small-en-v1.5 (English) |
-| Reranker | cross-encoder/ms-marco-MiniLM-L6-v2 |
+| Reranker | BAAI/bge-reranker-base |
 | Parsing | ExtractousEx (Apache Tika), Tesseract OCR |
 
 ## Prerequisites
@@ -86,7 +86,7 @@ Type a question or description and press Enter. Each result shows:
 - a **Strong / Possible / Weak match** label from the reranker
 - **Show surrounding text** for the passages just before and after
 
-Search syntax also works for exact needs: `"exact phrase"`, `or`, and `-exclude`.
+Search syntax also works for exact needs: `"exact phrase"`, `OR` (upper case; a lower-case "or" in a question is just a word), and `-exclude`.
 
 Use the **Documents** and **tag** filters to search within part of your library.
 
@@ -118,9 +118,28 @@ Back up regularly: the database holds the index and the storage folder holds you
 
 `mix search.eval` ingests a set of documents, asks questions whose answers are known, and reports how often the right passage is the top result (Hit@1), in the top 5 / 10, and the MRR@10, per document type and overall, plus search latency.
 
-The bundled set (`test/data/eval/questions.json`, sources in [`test/data/SOURCES.md`](test/data/SOURCES.md)) has 60 questions over contracts and law (a supply agreement, GDPR), technical documents (NIST SP 800-63B, RFC 9700), reports (two 10-Ks, a Federal Reserve report) and research papers, plus questions with no answer, used to calibrate the match labels.
+The bundled set (`test/data/eval/questions.json`, sources in [`test/data/SOURCES.md`](test/data/SOURCES.md)) has 60 questions over contracts and law (a supply agreement, GDPR), technical documents (NIST SP 800-63B, RFC 9700), reports (two 10-Ks, a Federal Reserve report) and research papers, plus 8 questions with no answer, used to calibrate the match labels.
 
-<!-- EVAL-RESULTS -->
+Results on a 16-core CPU without GPU, default settings (Hit@k: share of questions whose right passage is in the top k; MRR@10: average of 1/rank of the first right passage):
+
+| | Hit@1 | Hit@5 | Hit@10 | MRR@10 |
+|---|---|---|---|---|
+| Original version | 33.3 | 60.0 | 60.0 | 44.0 |
+| **Current version** | **58.3** | **83.3** | **88.3** | **69.3** |
+
+Both rows use the original answer phrases. Two of them were later corrected (one pointed at the wrong article of the amended UK GDPR, one accepted only one of two passages that answer the question); with the corrections the current version scores 60.0 / 86.7 / 90.0 / 71.3:
+
+| Type | Hit@1 | Hit@5 | Hit@10 | MRR@10 |
+|---|---|---|---|---|
+| Legal (contract, GDPR) | 73.3 | 93.3 | 93.3 | 82.2 |
+| Reports (10-Ks, Fed report) | 73.3 | 100.0 | 100.0 | 81.7 |
+| Research papers | 46.7 | 80.0 | 80.0 | 61.7 |
+| Technical (NIST, RFC) | 46.7 | 73.3 | 86.7 | 59.7 |
+
+On 18 held-out questions, written after all settings were fixed and never used for tuning (`test/data/eval/heldout.json`), it scores 50.0 / 83.3 / 94.4 / 62.4. A search takes about 4 seconds (p50 4.1 s, p95 4.9 s), almost all of it in the reranker; ingestion runs at about 6.5 chunks per second.
+
+**What a miss usually looks like.** Most remaining misses are questions asked in everyday words about something the document states in its own terms: "roll over" for *renew*, "the shortest password" for *memorized secrets SHALL be at least 8 characters*, "collect the username and password itself" for *the resource owner password credentials grant*. Asked with the document's terms, the same questions find the answer at rank 1–2. So: use the document's own terms when you know them, and treat *No strong match* as "not found with these words", not as "not in the documents".
+
 
 **Check it on your own documents.** Results on public documents are a guide; what matters is your files. Create a git-ignored `test/data/eval/local/questions.json` in the same format (documents with paths, questions with an answer phrase from the right passage) and run `mix search.eval --questions test/data/eval/local/questions.json`.
 
@@ -133,8 +152,8 @@ Settings are in `config/config.exs` (compile time) and `config/runtime.exs` (env
 | `Embed.model_repo` / `dimensions` | bge-small-en-v1.5 / 384 | Embedding model, pinned to a commit |
 | `Chunker.target_tokens` | 300 | Preferred chunk size, in model tokens |
 | `Chunker.overlap_tokens` | 45 | Overlap with the previous chunk (same section only) |
-| `Rerank.model_repo` | ms-marco-MiniLM-L6-v2 | Cross-encoder; `RERANK_ENABLED=false` turns reranking off |
-| `Search.rerank_candidates` | 30 | Candidates the reranker re-scores |
+| `Rerank.model_repo` | bge-reranker-base | Cross-encoder; `RERANK_ENABLED=false` turns reranking off. `cross-encoder/ms-marco-MiniLM-L6-v2` searches in ~1 s with lower quality |
+| `Search.rerank_candidates` | 20 | Candidates the reranker re-scores (search time grows with it) |
 | `Search.strong_threshold` / `possible_threshold` | see config | Reranker probabilities for the match labels |
 | `FileParser.max_text_length` | 5 000 000 | Maximum characters per document |
 | `STORAGE_DIR` | `~/.local/share/ex_semantic_search/files` | Where original files are kept |

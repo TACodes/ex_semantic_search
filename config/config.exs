@@ -33,8 +33,9 @@ config :ex_semantic_search, ExSemanticSearch.Embed,
   model_repo:
     {:hf, "BAAI/bge-small-en-v1.5", revision: "5c38ec7c405ec4b44b94cc5a9bb96e735b38267a"},
   dimensions: 384,
-  # BGE models are trained to use the [CLS] token as the sentence vector
-  pooling: :cls_token_pooling,
+  # The model card recommends the [CLS] token, but mean pooling scored better
+  # in `mix search.eval` (vector search alone and the full pipeline)
+  pooling: :mean_pooling,
   max_tokens: 512,
   query_prefix: "Represent this sentence for searching relevant passages: ",
   # Inputs are padded to the smallest of these lengths that fits
