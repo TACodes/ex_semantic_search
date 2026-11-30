@@ -23,19 +23,34 @@ defmodule ExSemanticSearch.FileParserTest do
       assert {:ok, parsed} =
                FileParser.parse(Path.join(@eval, "cuad-master-supply-agreement.pdf"), ".pdf")
 
-      [block] = Enum.filter(parsed.blocks, &String.contains?(&1.text, "MASTER SUPPLY AGREEMENT"))
-      assert block.page == 1
+      page_of = fn prefix ->
+        Enum.find(parsed.blocks, &String.starts_with?(&1.text, prefix)).page
+      end
+
+      assert page_of.("THIS MASTER SUPPLY AGREEMENT") == 1
+      assert page_of.("6 Term and Termination") == 6
     end
 
     test "removes text repeated in the margins of most pages" do
       assert {:ok, parsed} = FileParser.parse(Path.join(@eval, "nist-sp-800-63b.pdf"), ".pdf")
 
+      # The running header is on 76 of the 80 pages
       refute Enum.any?(
                parsed.blocks,
-               &String.starts_with?(&1.text, "This publication is available free of charge")
+               &String.starts_with?(&1.text, "NIST SP 800-63B DIGITAL IDENTITY GUIDELINES")
              )
 
       assert text(parsed) =~ "Memorized secrets SHALL be at least 8 characters in length"
+    end
+
+    test "leaves out the bookmark outline that Tika appends after the last page" do
+      assert {:ok, parsed} = FileParser.parse(Path.join(@eval, "nist-sp-800-63b.pdf"), ".pdf")
+
+      last_page =
+        for %{page: page, text: text} <- parsed.blocks, page == parsed.page_count, do: text
+
+      refute "4.1.1 Permitted Authenticator Types" in last_page
+      assert "4.1.1 Permitted Authenticator Types" in headings(parsed)
     end
 
     test "rejects a .pdf whose content is not a PDF" do
@@ -149,18 +164,118 @@ defmodule ExSemanticSearch.FileParserTest do
   describe "numbered headings in documents without heading markup" do
     defp t(text), do: %{type: :text, text: text, level: nil, page: 1}
 
+    defp heading_texts(blocks), do: for(%{type: :heading, text: text} <- blocks, do: text)
+
+    # A section's text: long enough to count as content of its own
+    @body "The parties agree to the terms set out in this section, which apply from the start date."
+    defp sections(titles), do: Enum.flat_map(titles, &[t(&1), t(@body)])
+
     test "recognises numbered and labelled section titles" do
       blocks =
-        Headings.infer([
-          t("6 Term and Termination."),
-          t("6.1 Initial Term"),
-          t("Section 4. Payment Terms"),
-          t("ARTICLE XII Governing Law; Dispute Resolution"),
-          t("Item 1A. Risk Factors")
-        ])
+        Headings.infer(
+          sections([
+            "Item 1A. Risk Factors",
+            "Section 2. Payment Terms",
+            "ARTICLE III Delivery",
+            "6 Term and Termination.",
+            "6.1 Initial Term",
+            "ARTICLE XII Governing Law; Dispute Resolution"
+          ])
+        )
 
-      assert Enum.map(blocks, &{&1.type, &1.level}) ==
-               [heading: 2, heading: 3, heading: 2, heading: 2, heading: 2]
+      assert for(%{type: :heading, level: level} <- blocks, do: level) == [2, 2, 2, 2, 3, 2]
+    end
+
+    test "a parent heading may be followed directly by its first sub-section" do
+      blocks =
+        Headings.infer([t("4 Setup"), t("4.1 Data"), t(@body), t("4.2 Training"), t(@body)])
+
+      assert heading_texts(blocks) == ["4 Setup", "4.1 Data", "4.2 Training"]
+    end
+
+    test "keeps lines whose numbers break the document's order as text" do
+      blocks =
+        Headings.infer(
+          sections(["1 Introduction", "40 Quarterly", "2 Methods", "3 Results", "4 Discussion"])
+        )
+
+      assert heading_texts(blocks) == ["1 Introduction", "2 Methods", "3 Results", "4 Discussion"]
+    end
+
+    test "numbering may start again, as in an exhibit attached to a contract" do
+      blocks =
+        Headings.infer(
+          sections(["1 Definitions", "2 Supply", "3 Payment", "Exhibit A Pricing"]) ++
+            sections(["1 Prices", "2 Adjustments"])
+        )
+
+      assert heading_texts(blocks) ==
+               [
+                 "1 Definitions",
+                 "2 Supply",
+                 "3 Payment",
+                 "Exhibit A Pricing",
+                 "1 Prices",
+                 "2 Adjustments"
+               ]
+    end
+
+    test "recognises lettered appendices and their sub-sections after the numbered ones" do
+      blocks =
+        Headings.infer(
+          sections(["1 Scope", "2 Requirements", "Appendix A— Strength of Secrets"]) ++
+            sections(["A.1 Introduction", "A.2 Length", "Exhibit B: Pricing"])
+        )
+
+      assert for(%{type: :heading} = b <- blocks, do: {b.text, b.level}) == [
+               {"1 Scope", 2},
+               {"2 Requirements", 2},
+               {"Appendix A— Strength of Secrets", 2},
+               {"A.1 Introduction", 3},
+               {"A.2 Length", 3},
+               {"Exhibit B: Pricing", 2}
+             ]
+    end
+
+    test "a bare letter is not a section number without a word such as Appendix" do
+      blocks = Headings.infer(sections(["1 Scope", "2 Terms", "3 Fees", "B Pricing"]))
+      assert heading_texts(blocks) == ["1 Scope", "2 Terms", "3 Fees"]
+    end
+
+    test "infers no headings when the numbering has no clear order" do
+      # Chart labels in a report: numbers, but no section structure
+      blocks =
+        Headings.infer(
+          sections([
+            "40 Quarterly",
+            "40 Annual",
+            "100 Q1",
+            "3 Leverage in the Financial Sector",
+            "30 Percent",
+            "1 Asset Valuations"
+          ])
+        )
+
+      assert Enum.all?(blocks, &(&1.type == :text))
+    end
+
+    test "leaves a table of contents and sections without text of their own as text" do
+      contents = [t("1 Introduction 3"), t("2 Methods 5"), t("3 Results 9")]
+
+      body =
+        sections(["1 Introduction", "2 Methods"]) ++
+          [t("3 Results"), t("None.")] ++ sections(["4 Discussion"])
+
+      assert heading_texts(Headings.infer(contents ++ body)) ==
+               ["1 Introduction", "2 Methods", "4 Discussion"]
+    end
+
+    test "can be turned off" do
+      Application.put_env(:ex_semantic_search, Headings, enabled: false)
+      on_exit(fn -> Application.delete_env(:ex_semantic_search, Headings) end)
+
+      blocks = Headings.infer(sections(["1 Introduction", "2 Methods", "3 Results"]))
+      assert Enum.all?(blocks, &(&1.type == :text))
     end
 
     test "leaves sentences and numbered list items as text" do

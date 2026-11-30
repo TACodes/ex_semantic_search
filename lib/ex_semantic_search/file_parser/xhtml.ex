@@ -3,6 +3,7 @@ defmodule ExSemanticSearch.FileParser.Xhtml do
   Converts the XHTML that Tika produces into text blocks.
 
   * `<div class="page">` (PDF) sets the page number of the blocks inside it.
+    Text outside the pages (the PDF's bookmark outline) is dropped.
   * `<h1>`–`<h6>` become heading blocks.
   * Paragraph-like elements (`p`, `li`, `pre`, `blockquote`, …) become text
     blocks; each table row becomes one block with its cells joined by `|`.
@@ -36,6 +37,9 @@ defmodule ExSemanticSearch.FileParser.Xhtml do
     blocks = acc |> Enum.reverse() |> fold_numbering_headings()
 
     if state.pages > 0 do
+      # Text outside the pages isn't page content: for PDFs, Tika appends the
+      # bookmark outline there (a list of section titles).
+      blocks = Enum.reject(blocks, &is_nil(&1.page))
       %{blocks: remove_page_furniture(blocks, state.pages), page_count: state.pages}
     else
       %{blocks: blocks, page_count: nil}
@@ -68,7 +72,7 @@ defmodule ExSemanticSearch.FileParser.Xhtml do
     if page_div?(attrs) do
       page = state.pages + 1
       {acc, inner} = walk(children, %{state | page: page, pages: page}, acc)
-      {acc, %{inner | page: page}}
+      {acc, %{inner | page: nil}}
     else
       walk(children, state, acc)
     end
