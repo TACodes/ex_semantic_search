@@ -75,7 +75,7 @@ defmodule ExSemanticSearch.MixProject do
       # fine 0.2 (decoder API change). lazy_html asks for fine 0.2 but ships a
       # precompiled NIF, so the override doesn't affect it. Remove this when
       # upgrading to EXLA 1.1.
-      {:fine, "~> 0.1.6", override: true, runtime: false},
+      {:fine, "~> 0.2.0", override: true, runtime: false},
       {:extractous_ex, "~> 0.2.1"},
       {:oban, "~> 2.19"},
       {:credo, "~> 1.7", only: [:dev, :test], runtime: false}
